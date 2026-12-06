@@ -1,0 +1,155 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #f6f5f1;
+  --bg-surface: #eeece6;
+  --bg-elevated: #faf9f6;
+  --text-primary: #141413;
+  --text-secondary: #5c5a54;
+  --text-muted: #8a877f;
+  --border-hairline: rgba(20, 20, 19, 0.09);
+  --border-strong: rgba(20, 20, 19, 0.16);
+  --selection-fill: rgba(20, 20, 19, 0.13);
+  --cursor-color: #ff3939;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --editor-font-family: var(--font-sans);
+}
+
+html.dark {
+  --bg-canvas: #090909;
+  --bg-surface: #121214;
+  --bg-elevated: #161618;
+  --text-primary: #f5f5f4;
+  --text-secondary: #a1a1aa;
+  --text-muted: #686870;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --selection-fill: rgba(255, 255, 255, 0.16);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Native textarea reset so it stays visually silent while handling all input */
+.meridian-input-layer {
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  resize: none;
+  outline: none;
+  border: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.meridian-input-layer::selection {
+  background: transparent;
+  color: transparent;
+}
+
+/* Crisp custom caret blink */
+@keyframes meridian-caret-blink {
+  0%,
+  46% {
+    opacity: 1;
+  }
+  50%,
+  96% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.meridian-caret-blinking {
+  animation: meridian-caret-blink 1.06s step-end infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meridian-caret-blinking {
+    animation: none;
+  }
+}
+
+/* Quiet custom scrollbars for overlays */
+.meridian-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.meridian-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.meridian-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 3px;
+}
+
+@keyframes meridian-palette-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.meridian-palette-enter {
+  animation: meridian-palette-in 150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meridian-palette-enter {
+    animation: none;
+  }
+}
+
+/* Touch devices without hover capability: keep subtle row/header actions discoverable */
+.meridian-touch-visible {
+  transition: opacity 150ms ease;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .meridian-touch-visible {
+    opacity: 0.72 !important;
+  }
+}
+
+/* Clear, quiet focus-visible ring across controls for keyboard accessibility */
+button:focus-visible,
+[role="tab"]:focus-visible,
+[role="option"]:focus-visible,
+select:focus-visible,
+input:focus-visible,
+a:focus-visible {
+  outline: 1.5px solid var(--cursor-color);
+  outline-offset: 2px;
+}
+
+button,
+[role="tab"],
+select {
+  touch-action: manipulation;
+}
