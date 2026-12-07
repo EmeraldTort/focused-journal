@@ -6,6 +6,7 @@ import {
   CentredEditorHandle,
 } from './components/CentredEditor/CentredEditor';
 import { EditorChrome } from './components/Chrome/EditorChrome';
+import { OfflineIndicator } from './components/Chrome/OfflineIndicator';
 import { CommandPalette, PaletteCommandAction } from './components/Overlays/CommandPalette';
 import { EntriesDrawer } from './components/Overlays/EntriesDrawer';
 import {
@@ -13,11 +14,13 @@ import {
   InsightsTab,
   ReflectionPeriod,
 } from './components/Overlays/InsightsModal';
+import { PWAInstallModal } from './components/Overlays/PWAInstallModal';
 import { SettingsModal, SettingsTab } from './components/Overlays/SettingsModal';
 import { WelcomeGuideModal } from './components/Overlays/WelcomeGuideModal';
 import { useCloudSync } from './hooks/useCloudSync';
 import { useCommandRegistry } from './hooks/useCommandRegistry';
 import { useDebouncedSave } from './hooks/useDebouncedSave';
+import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { useViewportSize } from './hooks/useViewportSize';
 import { backupStorage } from './storage/backupStorage';
 import { clearLocalEntryDeletion } from './storage/cloudSync';
@@ -60,7 +63,7 @@ import { findAllCaseInsensitiveMatches } from './utils/journalSearch';
 import { countWords } from './utils/textMetrics';
 import { WritingPromptItem } from './utils/writingPrompts';
 
-type ActiveOverlay = 'entries' | 'settings' | 'command' | 'insights' | 'welcome' | null;
+type ActiveOverlay = 'entries' | 'settings' | 'command' | 'insights' | 'welcome' | 'install' | null;
 
 interface SearchSessionState {
   entryId: string;
@@ -73,6 +76,8 @@ export default function App() {
   const hasTypedBeforeHydrationRef = useRef<boolean>(false);
   const dimTimerRef = useRef<number | null>(null);
   const viewport = useViewportSize();
+  const pwa = usePWAInstall();
+  const isOnline = useOnlineStatus();
 
   const [settings, setSettings] = useState<EditorSettings>(() => ({ ...DEFAULT_SETTINGS }));
   const [entries, setEntries] = useState<JournalEntry[]>([]);
@@ -163,6 +168,20 @@ export default function App() {
     },
     [announce]
   );
+
+  const handleInstallAppClick = useCallback(() => {
+    if (pwa.isInstallable) {
+      void pwa.install().then((outcome) => {
+        if (outcome === 'accepted') {
+          showFeedback('Meridian installed on this device');
+        } else if (outcome === 'unavailable') {
+          setActiveOverlay('install');
+        }
+      });
+      return;
+    }
+    setActiveOverlay('install');
+  }, [pwa, showFeedback]);
 
   const {
     saveStatus,
@@ -1233,6 +1252,17 @@ export default function App() {
               perform: () => openSettings('account'),
             },
           ]),
+      ...(pwa.isInstallSupported && !pwa.isInstalled
+        ? [
+            {
+              id: 'install-app',
+              label: 'Install Meridian on this device',
+              keywords: 'install app pwa mobile homescreen home screen offline ios android',
+              hint: pwa.isIOS ? 'Home screen' : 'App',
+              perform: handleInstallAppClick,
+            },
+          ]
+        : []),
     ];
   }, [
     activeEntry,
@@ -1241,12 +1271,16 @@ export default function App() {
     handleCreateDailyEntry,
     handleCreateIndependentEntry,
     handleExportSingleEntry,
+    handleInstallAppClick,
     handleOpenEntriesDrawer,
     handleOpenTodayDaily,
     handleUpdateSettings,
     isZenFocus,
     openInsights,
     openSettings,
+    pwa.isIOS,
+    pwa.isInstallSupported,
+    pwa.isInstalled,
     settings.layout,
     settings.theme,
     showFeedback,
@@ -1301,6 +1335,8 @@ export default function App() {
           saveError={saveError}
           isTypingDimmed={isTypingDimmed && activeOverlay === null}
           renameSignal={renameSignal}
+          showInstallApp={pwa.isInstallSupported && !pwa.isInstalled}
+          onInstallApp={handleInstallAppClick}
           onOpenEntries={handleOpenEntriesDrawer}
           onOpenTodayDaily={() => void handleOpenTodayDaily()}
           onNewDailyEntry={() => void handleCreateDailyEntry()}
@@ -1477,6 +1513,14 @@ export default function App() {
         </div>
       )}
 
+      {!isOnline &&
+        !isZenFocus &&
+        activeOverlay === null &&
+        !editorSearchHighlight &&
+        !actionError &&
+        !feedbackNotice &&
+        !viewport.isKeyboardOpen && <OfflineIndicator bottomValue={floatingBottomValue} />}
+
       <div role="status" aria-live="polite" className="sr-only">
         {combinedStorageError ?? liveAnnouncement}
       </div>
@@ -1527,6 +1571,9 @@ export default function App() {
         onSignOutSyncAccount={signOutSyncAccount}
         onSyncNow={syncNow}
         onSaveCustomSyncEndpoint={updateCustomSyncEndpoint}
+        isAppInstalled={pwa.isInstalled}
+        canInstallApp={pwa.isInstallSupported}
+        onInstallApp={handleInstallAppClick}
         onClose={closeOverlaysAndRefocus}
       />
 
@@ -1575,6 +1622,15 @@ export default function App() {
         onStartWritingFromPrompt={(prompt, kind) =>
           void handleStartWritingFromPrompt(prompt, kind)
         }
+        onClose={closeOverlaysAndRefocus}
+      />
+
+      <PWAInstallModal
+        isOpen={activeOverlay === 'install'}
+        cursorColor={settings.cursorColor}
+        isInstallable={pwa.isInstallable}
+        isIOS={pwa.isIOS}
+        onTriggerNativeInstall={pwa.install}
         onClose={closeOverlaysAndRefocus}
       />
     </main>

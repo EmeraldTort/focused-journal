@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BarChart2, Pencil, Plus, Search, SlidersHorizontal } from 'lucide-react';
+import { BarChart2, Pencil, Plus, Search, SlidersHorizontal, Smartphone } from 'lucide-react';
 import { useViewportSize } from '../../hooks/useViewportSize';
 import { EntryKind, SaveStatus } from '../../types/journal';
 import { formatEntryDateLabel, getLocalDateKey } from '../../utils/date';
@@ -14,6 +14,8 @@ interface EditorChromeProps {
   saveError: string | null;
   isTypingDimmed: boolean;
   renameSignal: number;
+  showInstallApp?: boolean;
+  onInstallApp?: () => void;
   onOpenEntries: () => void;
   onOpenTodayDaily: () => void;
   onNewDailyEntry: () => void;
@@ -36,6 +38,8 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
   saveError,
   isTypingDimmed,
   renameSignal,
+  showInstallApp = false,
+  onInstallApp,
   onOpenEntries,
   onOpenTodayDaily,
   onNewDailyEntry,
@@ -326,6 +330,19 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
           >
             ⌘K
           </button>
+
+          {showInstallApp && onInstallApp && (
+            <button
+              type="button"
+              onClick={onInstallApp}
+              title="Install Meridian on this device"
+              aria-label="Install Meridian app"
+              className="inline-flex items-center justify-center min-h-10 min-w-10 px-2 text-xs whitespace-nowrap shrink-0 transition-opacity opacity-75 hover:opacity-100 rounded-sm"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <Smartphone className="w-4 h-4 sm:w-3.5 sm:h-3.5" strokeWidth={1.6} />
+            </button>
+          )}
 
           <button
             type="button"

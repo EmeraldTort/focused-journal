@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { AlertCircle, Download, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { AlertCircle, Download, RotateCcw, Smartphone, Trash2, Upload } from 'lucide-react';
 import { CloudSyncUser } from '../../storage/cloudSync';
 import { BulkApplyMode, StorageUsageEstimate } from '../../storage/journalStorage';
 import {
@@ -24,6 +24,9 @@ interface DataManagementPanelProps {
   storageUsage: StorageUsageEstimate;
   cursorColor: string;
   cloudUser?: CloudSyncUser | null;
+  isAppInstalled?: boolean;
+  canInstallApp?: boolean;
+  onInstallApp?: () => void;
   onOpenAccountSync?: () => void;
   onUpdateBackupConfig: (patch: Partial<BackupConfig>) => void;
   onExportEntries: (entriesToExport: JournalEntry[], format: ExportFormat) => Promise<void>;
@@ -58,6 +61,9 @@ export const DataManagementPanel: React.FC<DataManagementPanelProps> = ({
   storageUsage,
   cursorColor,
   cloudUser = null,
+  isAppInstalled = false,
+  canInstallApp = false,
+  onInstallApp,
   onOpenAccountSync,
   onUpdateBackupConfig,
   onExportEntries,
@@ -288,6 +294,35 @@ export const DataManagementPanel: React.FC<DataManagementPanelProps> = ({
             </>
           )}
         </p>
+
+        {(isAppInstalled || (canInstallApp && onInstallApp)) && (
+          <div className="pt-1 flex items-center justify-between gap-3 flex-wrap">
+            {isAppInstalled ? (
+              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Installed as an offline-ready app on this device.
+              </span>
+            ) : (
+              <>
+                <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Add Meridian to your home screen for offline mobile access.
+                </span>
+                <button
+                  type="button"
+                  onClick={onInstallApp}
+                  className="inline-flex items-center gap-1.5 min-h-10 px-3 py-1.5 text-xs rounded-md whitespace-nowrap transition-colors"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    border: '1px solid var(--border-hairline)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <Smartphone className="w-3.5 h-3.5" strokeWidth={1.6} />
+                  Install app
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Export Journal */}

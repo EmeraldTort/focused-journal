@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { HelpCircle, X } from 'lucide-react';
+import { HelpCircle, Smartphone, X } from 'lucide-react';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { BulkApplyMode, StorageUsageEstimate } from '../../storage/journalStorage';
 import {
@@ -59,6 +59,9 @@ interface SettingsModalProps {
   onSaveCustomSyncEndpoint: (
     url: string
   ) => Promise<{ backend: SyncBackendKind; error?: string }>;
+  isAppInstalled?: boolean;
+  canInstallApp?: boolean;
+  onInstallApp?: () => void;
   onClose: () => void;
 }
 
@@ -88,6 +91,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSignOutSyncAccount,
   onSyncNow,
   onSaveCustomSyncEndpoint,
+  isAppInstalled = false,
+  canInstallApp = false,
+  onInstallApp,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
@@ -276,6 +282,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               storageUsage={storageUsage}
               cursorColor={settings.cursorColor}
               cloudUser={cloudUser}
+              isAppInstalled={isAppInstalled}
+              canInstallApp={canInstallApp}
+              onInstallApp={onInstallApp}
               onOpenAccountSync={() => setActiveTab('account')}
               onUpdateBackupConfig={handleUpdateBackupConfig}
               onExportEntries={onExportEntries}
@@ -321,6 +330,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <HelpCircle className="w-3.5 h-3.5" strokeWidth={1.6} />
                 Writing guide
+              </button>
+            )}
+            {canInstallApp && !isAppInstalled && onInstallApp && (
+              <button
+                type="button"
+                onClick={onInstallApp}
+                className="inline-flex items-center gap-1 text-xs hover:underline underline-offset-4 whitespace-nowrap"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                <Smartphone className="w-3.5 h-3.5" strokeWidth={1.6} />
+                Install app
               </button>
             )}
           </div>
