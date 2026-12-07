@@ -33,8 +33,16 @@ interface AccountSyncPanelProps {
   cursorColor: string;
   syncBackendKind: SyncBackendKind;
   customSyncEndpoint: string;
-  onCreateAccount: (handle: string, passphrase: string) => Promise<void>;
-  onSignIn: (handle: string, passphrase: string) => Promise<void>;
+  onCreateAccount: (
+    handle: string,
+    passphrase: string,
+    options?: { rememberOnDevice?: boolean }
+  ) => Promise<void>;
+  onSignIn: (
+    handle: string,
+    passphrase: string,
+    options?: { rememberOnDevice?: boolean }
+  ) => Promise<void>;
   onSignOut: () => Promise<void>;
   onSyncNow: () => Promise<void>;
   onSaveCustomEndpoint: (url: string) => Promise<{ backend: SyncBackendKind; error?: string }>;
@@ -61,6 +69,7 @@ export const AccountSyncPanel: React.FC<AccountSyncPanelProps> = ({
   const [confirmPassphrase, setConfirmPassphrase] = useState<string>('');
   const [showPassphrase, setShowPassphrase] = useState<boolean>(false);
   const [copiedPassphrase, setCopiedPassphrase] = useState<boolean>(false);
+  const [staySignedIn, setStaySignedIn] = useState<boolean>(true);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -145,10 +154,10 @@ export const AccountSyncPanel: React.FC<AccountSyncPanelProps> = ({
 
     try {
       if (authMode === 'create') {
-        await onCreateAccount(cleanHandle, passphrase);
+        await onCreateAccount(cleanHandle, passphrase, { rememberOnDevice: staySignedIn });
         setActionNotice('Encrypted vault created and synced.');
       } else {
-        await onSignIn(cleanHandle, passphrase);
+        await onSignIn(cleanHandle, passphrase, { rememberOnDevice: staySignedIn });
         setActionNotice('Encrypted vault unlocked and synced.');
       }
       setPassphrase('');
@@ -171,7 +180,9 @@ export const AccountSyncPanel: React.FC<AccountSyncPanelProps> = ({
     setActionIsError(false);
     try {
       await onSignOut();
-      setActionNotice('Vault locked in this tab. Your local entries remain safely stored on this device.');
+      setActionNotice(
+        'Vault locked on this device. Your local entries remain safely stored in this browser.'
+      );
     } catch (err) {
       setActionIsError(true);
       setActionNotice(err instanceof Error ? err.message : 'Unable to lock sync session.');
@@ -451,13 +462,27 @@ export const AccountSyncPanel: React.FC<AccountSyncPanelProps> = ({
                   />
                 </label>
               )}
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={staySignedIn}
+                  onChange={(e) => setStaySignedIn(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded-sm"
+                  style={{ accentColor: cursorColor }}
+                />
+                <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  Stay signed in on this device
+                </span>
+              </label>
             </div>
 
             <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
               <p className="text-[11px] leading-relaxed max-w-xs" style={{ color: 'var(--text-muted)' }}>
                 {authMode === 'create'
                   ? 'Because encryption happens in your browser, lost passphrases cannot be recovered by the server.'
-                  : 'For security, your encryption key stays only in active browser memory and locks when the tab closes.'}
+                  : staySignedIn
+                    ? 'Stays unlocked on this device across reloads until you click Lock & sign out.'
+                    : 'Your encryption key stays only in active browser memory and locks when this tab closes.'}
               </p>
 
               <button

@@ -14,6 +14,12 @@ const LAST_CLOUD_SYNC_AT_KEY = 'meridian_last_cloud_sync_at_v1';
 const LAST_SYNC_HANDLE_KEY = 'meridian_last_sync_handle_v1';
 const CUSTOM_ENDPOINT_KEY = 'meridian_sync_endpoint_v1';
 
+const SESSION_DB_NAME = 'meridian_vault_session_db';
+const SESSION_DB_VERSION = 1;
+const SESSION_STORE_NAME = 'session';
+const SESSION_RECORD_KEY = 'active';
+const HEX_64_RE = /^[a-f0-9]{64}$/;
+
 export type CloudSyncStatus =
   | 'signed-out'
   | 'syncing'
@@ -60,6 +66,14 @@ export interface ActiveVaultSession {
   aesKey: CryptoKey;
 }
 
+interface StoredVaultSessionRecord {
+  key: string;
+  user: CloudSyncUser;
+  authVerifier: string;
+  aesKey: CryptoKey;
+  rememberedAt: number;
+}
+
 class SyncHttpError extends Error {
   status: number;
   reason?: string;
@@ -73,6 +87,8 @@ class SyncHttpError extends Error {
 }
 
 let activeSession: ActiveVaultSession | null = null;
+let sessionEpoch = 0;
+let restorePromise: Promise<CloudSyncUser | null> | null = null;
 const authListeners = new Set<(user: CloudSyncUser | null) => void>();
 
 function notifyAuthListeners(): void {
@@ -80,6 +96,195 @@ function notifyAuthListeners(): void {
   for (const listener of authListeners) {
     listener(current);
   }
+}
+
+function isValidAesCryptoKey(value: unknown): value is CryptoKey {
+  if (!value || typeof value !== 'object') return false;
+  if (typeof CryptoKey !== 'undefined' && !(value instanceof CryptoKey)) {
+    return false;
+  }
+  const key = value as CryptoKey;
+  return (
+    key.type === 'secret' &&
+    key.algorithm?.name === 'AES-GCM' &&
+    Array.isArray(key.usages) &&
+    key.usages.includes('encrypt') &&
+    key.usages.includes('decrypt')
+  );
+}
+
+function isValidStoredSessionRecord(raw: unknown): raw is StoredVaultSessionRecord {
+  if (!raw || typeof raw !== 'object') return false;
+  const rec = raw as Record<string, unknown>;
+  const user = rec.user as Record<string, unknown> | undefined;
+  if (
+    !user ||
+    typeof user !== 'object' ||
+    typeof user.uid !== 'string' ||
+    !HEX_64_RE.test(user.uid) ||
+    typeof user.email !== 'string' ||
+    user.email.length < 2 ||
+    typeof user.displayName !== 'string'
+  ) {
+    return false;
+  }
+  if (typeof rec.authVerifier !== 'string' || !HEX_64_RE.test(rec.authVerifier)) {
+    return false;
+  }
+  return isValidAesCryptoKey(rec.aesKey);
+}
+
+function openSessionDatabase(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') {
+      resolve(null);
+      return;
+    }
+
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.open(SESSION_DB_NAME, SESSION_DB_VERSION);
+    } catch {
+      resolve(null);
+      return;
+    }
+
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(SESSION_STORE_NAME)) {
+        db.createObjectStore(SESSION_STORE_NAME, { keyPath: 'key' });
+      }
+    };
+
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+      };
+      resolve(db);
+    };
+
+    request.onerror = () => resolve(null);
+    request.onblocked = () => resolve(null);
+  });
+}
+
+async function persistVaultSession(session: ActiveVaultSession): Promise<void> {
+  const db = await openSessionDatabase();
+  if (!db) return;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(SESSION_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(SESSION_STORE_NAME);
+      const record: StoredVaultSessionRecord = {
+        key: SESSION_RECORD_KEY,
+        user: {
+          uid: session.user.uid,
+          email: session.user.email,
+          displayName: session.user.displayName,
+        },
+        authVerifier: session.authVerifier,
+        aesKey: session.aesKey,
+        rememberedAt: Date.now(),
+      };
+      store.put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore storage restriction errors (e.g. private browsing); active memory session still works
+  } finally {
+    db.close();
+  }
+}
+
+async function loadPersistedVaultSession(): Promise<ActiveVaultSession | null> {
+  const db = await openSessionDatabase();
+  if (!db) return null;
+
+  try {
+    const raw = await new Promise<unknown>((resolve) => {
+      const tx = db.transaction(SESSION_STORE_NAME, 'readonly');
+      const store = tx.objectStore(SESSION_STORE_NAME);
+      const req = store.get(SESSION_RECORD_KEY);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      tx.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
+    });
+
+    if (!raw) return null;
+    if (!isValidStoredSessionRecord(raw)) {
+      await clearPersistedVaultSession();
+      return null;
+    }
+
+    return {
+      user: {
+        uid: raw.user.uid,
+        email: raw.user.email,
+        displayName: raw.user.displayName,
+      },
+      authVerifier: raw.authVerifier,
+      aesKey: raw.aesKey,
+    };
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+async function clearPersistedVaultSession(): Promise<void> {
+  const db = await openSessionDatabase();
+  if (!db) return;
+
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(SESSION_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(SESSION_STORE_NAME);
+      store.delete(SESSION_RECORD_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch {
+    // Ignore storage cleanup errors
+  } finally {
+    db.close();
+  }
+}
+
+export async function restoreEncryptedSyncSession(): Promise<CloudSyncUser | null> {
+  if (activeSession) {
+    return activeSession.user;
+  }
+  if (restorePromise) {
+    return restorePromise;
+  }
+
+  const startEpoch = sessionEpoch;
+  restorePromise = (async () => {
+    try {
+      const restored = await loadPersistedVaultSession();
+      const current = getActiveSyncSession();
+      if (sessionEpoch !== startEpoch || current) {
+        return current?.user ?? null;
+      }
+      if (!restored) {
+        return null;
+      }
+      activeSession = restored;
+      notifyAuthListeners();
+      return restored.user;
+    } finally {
+      restorePromise = null;
+    }
+  })();
+
+  return restorePromise;
 }
 
 export function getActiveSyncSession(): ActiveVaultSession | null {
@@ -441,8 +646,10 @@ export async function checkSyncEndpointStatus(): Promise<{
 
 export async function createEncryptedSyncAccount(
   handle: string,
-  passphrase: string
+  passphrase: string,
+  options: { rememberOnDevice?: boolean } = {}
 ): Promise<CloudSyncUser> {
+  const rememberOnDevice = options.rememberOnDevice ?? true;
   const creds = await deriveVaultCredentials(handle, passphrase);
   await syncApiFetch<{ serverUpdatedAt: number }>('/register', {
     method: 'POST',
@@ -458,20 +665,28 @@ export async function createEncryptedSyncAccount(
     displayName: handle.trim() || creds.normalizedHandle,
   };
 
+  sessionEpoch += 1;
   activeSession = {
     user,
     authVerifier: creds.authVerifier,
     aesKey: creds.aesKey,
   };
   saveSyncHandleHint(handle.trim());
+  if (rememberOnDevice) {
+    await persistVaultSession(activeSession);
+  } else {
+    await clearPersistedVaultSession();
+  }
   notifyAuthListeners();
   return user;
 }
 
 export async function signInEncryptedSyncAccount(
   handle: string,
-  passphrase: string
+  passphrase: string,
+  options: { rememberOnDevice?: boolean } = {}
 ): Promise<CloudSyncUser> {
+  const rememberOnDevice = options.rememberOnDevice ?? true;
   const creds = await deriveVaultCredentials(handle, passphrase);
 
   await syncApiFetch<{
@@ -490,19 +705,27 @@ export async function signInEncryptedSyncAccount(
     displayName: handle.trim() || creds.normalizedHandle,
   };
 
+  sessionEpoch += 1;
   activeSession = {
     user,
     authVerifier: creds.authVerifier,
     aesKey: creds.aesKey,
   };
   saveSyncHandleHint(handle.trim());
+  if (rememberOnDevice) {
+    await persistVaultSession(activeSession);
+  } else {
+    await clearPersistedVaultSession();
+  }
   notifyAuthListeners();
   return user;
 }
 
 export async function signOutEncryptedSyncAccount(): Promise<void> {
+  sessionEpoch += 1;
   activeSession = null;
   notifyAuthListeners();
+  await clearPersistedVaultSession();
 }
 
 export async function pullAndDecryptVault(session: ActiveVaultSession): Promise<{

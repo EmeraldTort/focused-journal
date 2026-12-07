@@ -22,6 +22,7 @@ import {
   recordLocalEntryDeletion,
   recordLocalSettingsUpdatedAt,
   remoteDocToJournalEntry,
+  restoreEncryptedSyncSession,
   saveCustomSyncEndpoint,
   signInEncryptedSyncAccount,
   signOutEncryptedSyncAccount,
@@ -36,6 +37,7 @@ interface UseCloudSyncOptions {
   activeEntryRef: { current: JournalEntry };
   settingsRef: { current: EditorSettings };
   lastTypeAtRef: { current: number };
+  isLocalHydrated?: boolean;
   onEntriesSynchronized: (
     nextEntries: JournalEntry[],
     updatedActiveEntry: JournalEntry | null
@@ -52,6 +54,7 @@ export function useCloudSync({
   activeEntryRef,
   settingsRef,
   lastTypeAtRef,
+  isLocalHydrated = true,
   onEntriesSynchronized,
   onSettingsSynchronized,
 }: UseCloudSyncOptions) {
@@ -68,6 +71,8 @@ export function useCloudSync({
 
   const cloudUserRef = useRef<CloudSyncUser | null>(null);
   cloudUserRef.current = cloudUser;
+  const isLocalHydratedRef = useRef<boolean>(isLocalHydrated);
+  isLocalHydratedRef.current = isLocalHydrated;
 
   const knownRemoteIdsRef = useRef<Set<string>>(new Set());
   const lastSyncedEntrySigRef = useRef<Map<string, string>>(new Map());
@@ -398,7 +403,7 @@ export function useCloudSync({
     settingsRef,
   ]);
 
-  // Subscribe to session unlocks/sign-outs & run periodic background pull while unlocked
+  // Subscribe to session unlocks/sign-outs, restore saved device session, and run periodic pull while unlocked
   useEffect(() => {
     const unsubAuth = subscribeAuthChanges((user) => {
       clearCloudTimers();
@@ -414,12 +419,12 @@ export function useCloudSync({
       }
 
       setCloudUser(user);
-      void runFullCloudSync().catch(() => {
-        // Error captured in runFullCloudSync
-      });
     });
 
+    void restoreEncryptedSyncSession();
+
     const triggerBackgroundRefresh = () => {
+      if (!isLocalHydratedRef.current) return;
       const session = getActiveSyncSession();
       if (!session || syncInFlightRef.current) return;
       if (Date.now() - lastTypeAtRef.current < 2500) return;
@@ -449,7 +454,7 @@ export function useCloudSync({
     };
 
     const handleOnline = () => {
-      if (getActiveSyncSession()) {
+      if (getActiveSyncSession() && isLocalHydratedRef.current) {
         void runFullCloudSync().catch(() => undefined);
       }
       void refreshSyncBackendStatus();
@@ -482,6 +487,13 @@ export function useCloudSync({
     refreshSyncBackendStatus,
     runFullCloudSync,
   ]);
+
+  useEffect(() => {
+    if (!isLocalHydrated || !cloudUser?.uid) return;
+    void runFullCloudSync().catch(() => {
+      // Error captured in runFullCloudSync
+    });
+  }, [cloudUser?.uid, isLocalHydrated, runFullCloudSync]);
 
   const scheduleEntryCloudPush = useCallback(
     (entry: JournalEntry) => {
@@ -596,27 +608,33 @@ export function useCloudSync({
     [handleSyncFailure, markSyncedSuccess]
   );
 
-  const createSyncAccount = useCallback(async (handle: string, passphrase: string) => {
-    setCloudSyncError(null);
-    try {
-      await createEncryptedSyncAccount(handle, passphrase);
-    } catch (err) {
-      const message = formatCloudSyncError(err);
-      setCloudSyncError(message);
-      throw new Error(message);
-    }
-  }, []);
+  const createSyncAccount = useCallback(
+    async (handle: string, passphrase: string, options?: { rememberOnDevice?: boolean }) => {
+      setCloudSyncError(null);
+      try {
+        await createEncryptedSyncAccount(handle, passphrase, options);
+      } catch (err) {
+        const message = formatCloudSyncError(err);
+        setCloudSyncError(message);
+        throw new Error(message);
+      }
+    },
+    []
+  );
 
-  const signInSyncAccount = useCallback(async (handle: string, passphrase: string) => {
-    setCloudSyncError(null);
-    try {
-      await signInEncryptedSyncAccount(handle, passphrase);
-    } catch (err) {
-      const message = formatCloudSyncError(err);
-      setCloudSyncError(message);
-      throw new Error(message);
-    }
-  }, []);
+  const signInSyncAccount = useCallback(
+    async (handle: string, passphrase: string, options?: { rememberOnDevice?: boolean }) => {
+      setCloudSyncError(null);
+      try {
+        await signInEncryptedSyncAccount(handle, passphrase, options);
+      } catch (err) {
+        const message = formatCloudSyncError(err);
+        setCloudSyncError(message);
+        throw new Error(message);
+      }
+    },
+    []
+  );
 
   const signOutSyncAccount = useCallback(async () => {
     clearCloudTimers();

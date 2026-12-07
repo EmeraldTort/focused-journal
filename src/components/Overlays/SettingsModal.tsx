@@ -52,8 +52,16 @@ interface SettingsModalProps {
   lastCloudSyncedAt: number | null;
   syncBackendKind: SyncBackendKind;
   customSyncEndpoint: string;
-  onCreateSyncAccount: (handle: string, passphrase: string) => Promise<void>;
-  onSignInSyncAccount: (handle: string, passphrase: string) => Promise<void>;
+  onCreateSyncAccount: (
+    handle: string,
+    passphrase: string,
+    options?: { rememberOnDevice?: boolean }
+  ) => Promise<void>;
+  onSignInSyncAccount: (
+    handle: string,
+    passphrase: string,
+    options?: { rememberOnDevice?: boolean }
+  ) => Promise<void>;
   onSignOutSyncAccount: () => Promise<void>;
   onSyncNow: () => Promise<void>;
   onSaveCustomSyncEndpoint: (

@@ -113,6 +113,7 @@ export default function App() {
     quotaBytes: null,
   });
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
+  const [isLocalHydrated, setIsLocalHydrated] = useState<boolean>(false);
   const feedbackTimerRef = useRef<number | null>(null);
 
   const jumpNonceRef = useRef<number>(0);
@@ -235,6 +236,7 @@ export default function App() {
     activeEntryRef,
     settingsRef,
     lastTypeAtRef,
+    isLocalHydrated,
     onEntriesSynchronized: handleEntriesSynchronized,
     onSettingsSynchronized: handleSettingsSynchronized,
   });
@@ -335,6 +337,10 @@ export default function App() {
         const msg =
           err instanceof Error ? err.message : 'Unable to access local journal storage.';
         setActionError(msg);
+      } finally {
+        if (mounted) {
+          setIsLocalHydrated(true);
+        }
       }
     }
 
