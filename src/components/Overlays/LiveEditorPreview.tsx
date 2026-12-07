@@ -317,21 +317,19 @@ export const LiveEditorPreview: React.FC<LiveEditorPreviewProps> = ({ settings }
           }}
         >
           {/* Subtle writing column boundary guides */}
-          {!geometry.lockCursorToCenter && (
-            <div
-              aria-hidden="true"
-              style={{
-                position: 'absolute',
-                top: '20px',
-                bottom: '20px',
-                left: `${columnLeft}px`,
-                width: `${geometry.columnWidth}px`,
-                borderLeft: `1px dashed ${themeDef.borderHairline}`,
-                borderRight: `1px dashed ${themeDef.borderHairline}`,
-                pointerEvents: 'none',
-              }}
-            />
-          )}
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: '20px',
+              bottom: '20px',
+              left: `${columnLeft}px`,
+              width: `${geometry.columnWidth}px`,
+              borderLeft: `1px dashed ${themeDef.borderHairline}`,
+              borderRight: `1px dashed ${themeDef.borderHairline}`,
+              pointerEvents: 'none',
+            }}
+          />
 
           {/* Subtle vertical focal point guide tick on edges */}
           <div

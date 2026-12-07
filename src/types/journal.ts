@@ -44,7 +44,7 @@ export interface WritingLayoutSettings {
   lineSpacingPx: number; // 0 to 20 extra px between lines
   paragraphSpacingPx: number; // 0 to 40 extra px between paragraphs
   verticalFocalPct: number; // 35 to 65 (% of viewport height)
-  lockCursorToCenter: boolean; // Keep cursor locked at horizontal centre with unwrapped lines
+  lockCursorToCenter: boolean; // Keep cursor locked at horizontal centre while still wrapping lines to fit the page width
 }
 
 export type FocusPresetId = 'subtle' | 'balanced' | 'immersive' | 'custom';

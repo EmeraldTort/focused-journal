@@ -552,11 +552,7 @@ export const AppearanceSettingsPanel: React.FC<AppearanceSettingsPanelProps> = (
               <div className="pb-4 space-y-2" style={{ borderColor: 'var(--border-hairline)' }}>
                 <SettingRowHeader
                   label="Writing area width"
-                  hint={
-                    settings.layout.lockCursorToCenter
-                      ? 'Inactive while centre-locked unwrapped lines are enabled'
-                      : 'Controls where lines wrap while keeping every line centred'
-                  }
+                  hint="Controls where lines wrap so every line fits cleanly within the page"
                   valueText={`${settings.layout.writingWidthPct}%`}
                   isModified={
                     settings.layout.writingWidthPct !== DEFAULT_WRITING_LAYOUT.writingWidthPct
@@ -570,13 +566,12 @@ export const AppearanceSettingsPanel: React.FC<AppearanceSettingsPanelProps> = (
                   min={45}
                   max={100}
                   step={1}
-                  disabled={settings.layout.lockCursorToCenter}
                   aria-label="Writing area width"
                   value={settings.layout.writingWidthPct}
                   onChange={(e) =>
                     updateLayout({ writingWidthPct: Number(e.target.value) })
                   }
-                  className="w-full accent-current cursor-pointer disabled:opacity-40"
+                  className="w-full accent-current cursor-pointer"
                   style={{ color: settings.cursorColor }}
                 />
               </div>
@@ -1027,7 +1022,7 @@ export const AppearanceSettingsPanel: React.FC<AppearanceSettingsPanelProps> = (
                   <div>
                     <div className="text-sm">Keep cursor locked at centre</div>
                     <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Hold the cursor in the middle of the screen as text extends off the edge until you press Enter
+                      Hold the cursor in the middle of the screen as text extends leftward, while automatically wrapping lines to fit the page width
                     </div>
                   </div>
                   <input

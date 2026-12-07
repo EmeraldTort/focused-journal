@@ -147,8 +147,8 @@ export function computeCenteredVisualLineX(
 /**
  * Computes the left X coordinate for the active editing line so that the caret
  * remains anchored at the horizontal viewport centre. When lockCursorToCenter is
- * enabled, lines never wrap and are never clamped to column edges so the caret
- * stays fixed at anchorX until the line is finished.
+ * enabled, lines still wrap to fit the page width, while the active line itself
+ * glides leftward from anchorX instead of clamping to column edges.
  */
 export function computeActiveVisualLineX(
   vLine: Pick<VisualLineMetrics, 'naturalWidth' | 'caretLocalX'>,
@@ -597,39 +597,6 @@ export function measureVisualDocument(
 
     if (cached && cached.text === pText) {
       segments = cached.segments;
-    } else if (geometry.lockCursorToCenter) {
-      if (pText.length === 0) {
-        segments = [
-          {
-            text: '',
-            localStart: 0,
-            localEnd: 0,
-            naturalWidth: 0,
-            visibleWidth: 0,
-            isWrappedPart: false,
-          },
-        ];
-      } else {
-        singleLineMeasureEl.textContent = pText;
-        const natWidth = singleLineMeasureEl.getBoundingClientRect().width;
-        const visWidth = measureTrimmedVisibleWidth(
-          singleLineMeasureEl,
-          pText,
-          natWidth,
-          true
-        );
-        segments = [
-          {
-            text: pText,
-            localStart: 0,
-            localEnd: pText.length,
-            naturalWidth: natWidth,
-            visibleWidth: visWidth,
-            isWrappedPart: false,
-          },
-        ];
-      }
-      paragraphCache.set(pIdx, { text: pText, segments });
     } else {
       const wrapEl = wrappedMeasureRoot.children[pIdx] as HTMLElement;
       wrapEl.style.width = `${writingWidth}px`;
@@ -669,7 +636,7 @@ export function measureVisualDocument(
           singleLineMeasureEl,
           seg.text,
           localOffset,
-          geometry.lockCursorToCenter ? Number.POSITIVE_INFINITY : writingWidth
+          writingWidth
         );
       }
 

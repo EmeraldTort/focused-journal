@@ -1184,9 +1184,9 @@ export default function App() {
       {
         id: 'toggle-cursor-center-lock',
         label: settings.layout.lockCursorToCenter
-          ? 'Turn off centre-locked cursor (wrap lines)'
-          : 'Lock cursor at centre (unwrapped lines)',
-        keywords: 'cursor center centre lock typewriter nowrap extend scroll edge',
+          ? 'Release cursor from centre lock'
+          : 'Lock cursor at horizontal centre',
+        keywords: 'cursor center centre lock typewriter glide page width wrap',
         hint: settings.layout.lockCursorToCenter ? 'Active' : undefined,
         perform: () => {
           const nextVal = !settings.layout.lockCursorToCenter;
@@ -1198,8 +1198,8 @@ export default function App() {
           });
           showFeedback(
             nextVal
-              ? 'Cursor locked at centre · lines extend until Enter'
-              : 'Column line wrapping restored'
+              ? 'Cursor locked at centre · lines still wrap to page width'
+              : 'Standard column cursor movement restored'
           );
         },
       },
