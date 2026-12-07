@@ -44,6 +44,7 @@ export interface WritingLayoutSettings {
   lineSpacingPx: number; // 0 to 20 extra px between lines
   paragraphSpacingPx: number; // 0 to 40 extra px between paragraphs
   verticalFocalPct: number; // 35 to 65 (% of viewport height)
+  lockCursorToCenter: boolean; // Keep cursor locked at horizontal centre with unwrapped lines
 }
 
 export type FocusPresetId = 'subtle' | 'balanced' | 'immersive' | 'custom';
@@ -126,6 +127,7 @@ export const DEFAULT_WRITING_LAYOUT: WritingLayoutSettings = {
   lineSpacingPx: 0,
   paragraphSpacingPx: 0,
   verticalFocalPct: 50,
+  lockCursorToCenter: false,
 };
 
 export const DEFAULT_FOCUS_BEHAVIOR: FocusBehaviorSettings = {

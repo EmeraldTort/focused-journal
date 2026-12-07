@@ -438,7 +438,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-5 sm:pt-[13vh] px-3 sm:px-4"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-[13vh] px-3 sm:px-4 meridian-modal-backdrop"
       style={{ backgroundColor: 'rgba(0, 0, 0, 0.44)' }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -451,7 +451,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         ref={panelRef}
         tabIndex={-1}
         onKeyDown={handlePanelKeyDown}
-        className="w-full max-w-lg rounded-lg overflow-hidden meridian-palette-enter"
+        className="w-full max-w-lg max-h-[calc(100dvh-1.5rem)] flex flex-col rounded-lg overflow-hidden meridian-palette-enter meridian-modal-surface"
         style={{
           backgroundColor: 'var(--bg-elevated)',
           border: '1px solid var(--border-hairline)',
@@ -475,7 +475,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search journal or type a command…"
               aria-label="Search journal or type a command"
-              className="w-full bg-transparent text-sm outline-none placeholder:opacity-50"
+              className="w-full bg-transparent text-base sm:text-sm outline-none placeholder:opacity-50"
               style={{ color: 'var(--text-primary)' }}
             />
             {query && (
@@ -529,7 +529,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 value={selectedDate}
                 onChange={(e) => setSelectedDate(e.target.value)}
                 aria-label="Choose date"
-                className="flex-1 bg-transparent text-sm outline-none tabular-nums"
+                className="flex-1 bg-transparent text-base sm:text-sm outline-none tabular-nums"
                 style={{ color: 'var(--text-primary)' }}
               />
             </div>
@@ -583,7 +583,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           id="meridian-palette-listbox"
           role="listbox"
           aria-label="Results and commands"
-          className="max-h-[min(56vh,420px)] overflow-y-auto meridian-scroll py-1.5"
+          className="flex-1 min-h-0 max-h-[min(46dvh,380px)] sm:max-h-[min(56dvh,420px)] overflow-y-auto meridian-scroll py-1.5"
         >
           {rows.length === 0 ? (
             <li className="px-4 py-8 text-center text-xs space-y-2.5" style={{ color: 'var(--text-muted)' }}>
@@ -762,8 +762,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             color: 'var(--text-muted)',
           }}
         >
-          <span>↑↓ Navigate · Enter Open · Esc Close</span>
-          <span style={{ fontFamily: 'var(--font-mono)' }}>⌘K</span>
+          <span className="hidden sm:inline">↑↓ Navigate · Enter Open · Esc Close</span>
+          <span className="sm:hidden">Tap an item to open</span>
+          <span className="hidden sm:inline" style={{ fontFamily: 'var(--font-mono)' }}>⌘K</span>
         </div>
       </div>
     </div>

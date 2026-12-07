@@ -166,6 +166,7 @@ export const AppearanceSettingsPanel: React.FC<AppearanceSettingsPanelProps> = (
     settings.layout.lineSpacingPx === DEFAULT_WRITING_LAYOUT.lineSpacingPx &&
     settings.layout.paragraphSpacingPx === DEFAULT_WRITING_LAYOUT.paragraphSpacingPx &&
     settings.layout.verticalFocalPct === DEFAULT_WRITING_LAYOUT.verticalFocalPct &&
+    settings.layout.lockCursorToCenter === DEFAULT_WRITING_LAYOUT.lockCursorToCenter &&
     settings.focus.preset === DEFAULT_FOCUS_BEHAVIOR.preset;
 
   const filteredFonts =
@@ -257,9 +258,9 @@ export const AppearanceSettingsPanel: React.FC<AppearanceSettingsPanelProps> = (
       </div>
 
       {/* Main split: curated controls + live interactive editor preview */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-stretch">
         {/* Controls column */}
-        <div className="lg:col-span-6 space-y-0 divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+        <div className="order-last lg:order-first lg:col-span-6 space-y-0 divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
           {section === 'appearance' && (
             <>
               {/* Themes */}
@@ -551,7 +552,11 @@ export const AppearanceSettingsPanel: React.FC<AppearanceSettingsPanelProps> = (
               <div className="pb-4 space-y-2" style={{ borderColor: 'var(--border-hairline)' }}>
                 <SettingRowHeader
                   label="Writing area width"
-                  hint="Controls where lines wrap while keeping every line centred"
+                  hint={
+                    settings.layout.lockCursorToCenter
+                      ? 'Inactive while centre-locked unwrapped lines are enabled'
+                      : 'Controls where lines wrap while keeping every line centred'
+                  }
                   valueText={`${settings.layout.writingWidthPct}%`}
                   isModified={
                     settings.layout.writingWidthPct !== DEFAULT_WRITING_LAYOUT.writingWidthPct
@@ -565,12 +570,13 @@ export const AppearanceSettingsPanel: React.FC<AppearanceSettingsPanelProps> = (
                   min={45}
                   max={100}
                   step={1}
+                  disabled={settings.layout.lockCursorToCenter}
                   aria-label="Writing area width"
                   value={settings.layout.writingWidthPct}
                   onChange={(e) =>
                     updateLayout({ writingWidthPct: Number(e.target.value) })
                   }
-                  className="w-full accent-current cursor-pointer"
+                  className="w-full accent-current cursor-pointer disabled:opacity-40"
                   style={{ color: settings.cursorColor }}
                 />
               </div>
@@ -1000,7 +1006,7 @@ export const AppearanceSettingsPanel: React.FC<AppearanceSettingsPanelProps> = (
                 />
               </div>
 
-              <div className="pt-5 space-y-3" style={{ borderColor: 'var(--border-hairline)' }}>
+              <div className="pt-5 space-y-4" style={{ borderColor: 'var(--border-hairline)' }}>
                 <label className="flex items-center justify-between gap-4 cursor-pointer">
                   <div>
                     <div className="text-sm">Blinking cursor</div>
@@ -1016,13 +1022,31 @@ export const AppearanceSettingsPanel: React.FC<AppearanceSettingsPanelProps> = (
                     style={{ accentColor: settings.cursorColor }}
                   />
                 </label>
+
+                <label className="flex items-center justify-between gap-4 cursor-pointer">
+                  <div>
+                    <div className="text-sm">Keep cursor locked at centre</div>
+                    <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Hold the cursor in the middle of the screen as text extends off the edge until you press Enter
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.layout.lockCursorToCenter}
+                    onChange={(e) =>
+                      updateLayout({ lockCursorToCenter: e.target.checked })
+                    }
+                    className="w-4 h-4 cursor-pointer shrink-0"
+                    style={{ accentColor: settings.cursorColor }}
+                  />
+                </label>
               </div>
             </>
           )}
         </div>
 
         {/* Live Interactive Editor Preview column */}
-        <div className="lg:col-span-6 flex flex-col">
+        <div className="order-first lg:order-last lg:col-span-6 flex flex-col">
           <LiveEditorPreview settings={settings} />
         </div>
       </div>

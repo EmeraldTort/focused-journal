@@ -123,7 +123,7 @@ export const LiveEditorPreview: React.FC<LiveEditorPreviewProps> = ({ settings }
         ? Math.max(0, Math.min(sampleText.length, previewLineStep))
         : defaultCaretOffset;
 
-    const cacheKey = `${geometry.writingWidth}|${settings.typography.fontId}|${settings.baseFontSize}|${fontWeight}|${settings.typography.letterSpacing}|${geometry.lineHeightPx}|${geometry.lineStepPx}|${geometry.paragraphGapPx}`;
+    const cacheKey = `${geometry.writingWidth}|${geometry.lockCursorToCenter ? '1' : '0'}|${settings.typography.fontId}|${settings.baseFontSize}|${fontWeight}|${settings.typography.letterSpacing}|${geometry.lineHeightPx}|${geometry.lineStepPx}|${geometry.paragraphGapPx}`;
 
     const measured = measureVisualDocument(
       wrapRoot,
@@ -177,7 +177,8 @@ export const LiveEditorPreview: React.FC<LiveEditorPreviewProps> = ({ settings }
         geometry.padX,
         geometry.viewportWidth,
         geometry.columnWidth,
-        geometry.anchorX
+        geometry.anchorX,
+        geometry.lockCursorToCenter
       );
       const innerOffsetY = (geometry.lineHeightPx - geometry.lineHeightPx * depthScale) / 2;
       const edgeFade =
@@ -297,7 +298,7 @@ export const LiveEditorPreview: React.FC<LiveEditorPreviewProps> = ({ settings }
       <div
         ref={hostRef}
         onWheel={handlePreviewWheel}
-        className="relative flex-1 min-h-[260px] lg:min-h-[380px] rounded-md overflow-hidden select-none"
+        className="relative flex-1 min-h-[168px] sm:min-h-[240px] lg:min-h-[380px] rounded-md overflow-hidden select-none"
         style={{
           backgroundColor: themeDef.bgCanvas,
           border: '1px solid var(--border-hairline)',
@@ -316,19 +317,21 @@ export const LiveEditorPreview: React.FC<LiveEditorPreviewProps> = ({ settings }
           }}
         >
           {/* Subtle writing column boundary guides */}
-          <div
-            aria-hidden="true"
-            style={{
-              position: 'absolute',
-              top: '20px',
-              bottom: '20px',
-              left: `${columnLeft}px`,
-              width: `${geometry.columnWidth}px`,
-              borderLeft: `1px dashed ${themeDef.borderHairline}`,
-              borderRight: `1px dashed ${themeDef.borderHairline}`,
-              pointerEvents: 'none',
-            }}
-          />
+          {!geometry.lockCursorToCenter && (
+            <div
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                top: '20px',
+                bottom: '20px',
+                left: `${columnLeft}px`,
+                width: `${geometry.columnWidth}px`,
+                borderLeft: `1px dashed ${themeDef.borderHairline}`,
+                borderRight: `1px dashed ${themeDef.borderHairline}`,
+                pointerEvents: 'none',
+              }}
+            />
+          )}
 
           {/* Subtle vertical focal point guide tick on edges */}
           <div
@@ -360,7 +363,9 @@ export const LiveEditorPreview: React.FC<LiveEditorPreviewProps> = ({ settings }
                 left: 0,
                 width: `${Math.max(
                   1,
-                  Math.min(geometry.columnWidth, item.vLine.naturalWidth * item.depthScale)
+                  geometry.lockCursorToCenter
+                    ? item.vLine.naturalWidth * item.depthScale
+                    : Math.min(geometry.columnWidth, item.vLine.naturalWidth * item.depthScale)
                 )}px`,
                 height: `${geometry.lineHeightPx}px`,
                 transform: `translate3d(${item.x.toFixed(2)}px, ${item.screenTop.toFixed(2)}px, 0)`,

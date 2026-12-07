@@ -33,9 +33,9 @@ const GUIDE_POINTS: Array<{
     shortcut: '⌘K',
   },
   {
-    title: 'Stored locally & portable',
+    title: 'Stored locally & optionally synced',
     detail:
-      'Everything saves automatically in this browser. Export JSON, Markdown, text, or HTML anytime, or manage local snapshots in Settings.',
+      'Everything saves automatically in this browser. Optionally sign in with Google in Settings to sync across devices, or export JSON, Markdown, text, and HTML anytime.',
   },
 ];
 
@@ -55,7 +55,7 @@ export const WelcomeGuideModal: React.FC<WelcomeGuideModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6 meridian-modal-backdrop"
       style={{ backgroundColor: 'rgba(0, 0, 0, 0.48)' }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onStartWriting();
@@ -73,7 +73,7 @@ export const WelcomeGuideModal: React.FC<WelcomeGuideModalProps> = ({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className="w-full max-w-lg max-h-[92dvh] flex flex-col rounded-lg overflow-hidden meridian-palette-enter"
+        className="w-full max-w-lg max-h-[calc(100dvh-1.5rem)] sm:max-h-[88vh] flex flex-col rounded-lg overflow-hidden meridian-palette-enter meridian-modal-surface"
         style={{
           backgroundColor: 'var(--bg-elevated)',
           border: '1px solid var(--border-hairline)',
@@ -139,7 +139,7 @@ export const WelcomeGuideModal: React.FC<WelcomeGuideModalProps> = ({
         </div>
 
         <div
-          className="px-6 py-4 border-t flex items-center justify-between gap-3 flex-wrap"
+          className="px-5 sm:px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:py-4 border-t flex items-center justify-between gap-3 flex-wrap shrink-0"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
           <div className="flex items-center gap-3 text-xs">

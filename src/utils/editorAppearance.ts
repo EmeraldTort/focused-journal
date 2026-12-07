@@ -354,6 +354,10 @@ export function normalizeWritingLayoutSettings(raw: unknown): WritingLayoutSetti
     verticalFocalPct: Math.round(
       clampNum(obj.verticalFocalPct, 35, 65, DEFAULT_WRITING_LAYOUT.verticalFocalPct)
     ),
+    lockCursorToCenter:
+      typeof obj.lockCursorToCenter === 'boolean'
+        ? obj.lockCursorToCenter
+        : DEFAULT_WRITING_LAYOUT.lockCursorToCenter,
   };
 }
 

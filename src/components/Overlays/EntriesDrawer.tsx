@@ -59,6 +59,7 @@ export const EntriesDrawer: React.FC<EntriesDrawerProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const swipeStartRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
   const prefersReducedMotion = usePrefersReducedMotion();
   const todayKey = getLocalDateKey();
 
@@ -184,7 +185,7 @@ export const EntriesDrawer: React.FC<EntriesDrawerProps> = ({
                   onBlur={() => commitRename(entry.id)}
                   placeholder="Optional title…"
                   aria-label="Entry title"
-                  className="w-full px-2 py-1 text-sm rounded-sm outline-none"
+                  className="w-full px-2 py-1 text-base sm:text-sm rounded-sm outline-none"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     border: '1px solid var(--border-strong)',
@@ -368,7 +369,7 @@ export const EntriesDrawer: React.FC<EntriesDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-start"
+      className="fixed inset-0 z-50 flex justify-start meridian-modal-backdrop"
       style={{ backgroundColor: 'rgba(0, 0, 0, 0.42)' }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
@@ -384,7 +385,30 @@ export const EntriesDrawer: React.FC<EntriesDrawerProps> = ({
       <aside
         ref={drawerPanelRef}
         tabIndex={-1}
-        className="w-full max-w-md h-full flex flex-col"
+        onTouchStart={(e) => {
+          if (e.touches.length !== 1) return;
+          swipeStartRef.current = {
+            x: e.touches[0].clientX,
+            y: e.touches[0].clientY,
+            active: true,
+          };
+        }}
+        onTouchMove={(e) => {
+          const swipe = swipeStartRef.current;
+          if (!swipe || !swipe.active || e.touches.length !== 1) return;
+          const dx = e.touches[0].clientX - swipe.x;
+          const dy = e.touches[0].clientY - swipe.y;
+          if (dx < -72 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+            swipe.active = false;
+            setConfirmDeleteId(null);
+            setEditingTitleId(null);
+            onClose();
+          }
+        }}
+        onTouchEnd={() => {
+          swipeStartRef.current = null;
+        }}
+        className="w-full max-w-md h-full flex flex-col meridian-modal-surface"
         style={{
           backgroundColor: 'var(--bg-elevated)',
           borderRight: '1px solid var(--border-hairline)',
@@ -393,7 +417,7 @@ export const EntriesDrawer: React.FC<EntriesDrawerProps> = ({
       >
         {/* Header */}
         <div
-          className="flex items-center justify-between px-5 sm:px-6 py-4 border-b shrink-0"
+          className="flex items-center justify-between px-5 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-4 border-b shrink-0"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
           <div className="flex items-baseline gap-2.5">
@@ -517,7 +541,7 @@ export const EntriesDrawer: React.FC<EntriesDrawerProps> = ({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search titles, entries, or dates…"
               aria-label="Search entries"
-              className="w-full bg-transparent text-xs outline-none placeholder:opacity-60"
+              className="w-full bg-transparent text-base sm:text-xs outline-none placeholder:opacity-60"
               style={{ color: 'var(--text-primary)' }}
             />
             {query && (
@@ -590,7 +614,7 @@ export const EntriesDrawer: React.FC<EntriesDrawerProps> = ({
         {/* Chronological History List */}
         <div
           ref={scrollContainerRef}
-          className="flex-1 overflow-y-auto meridian-scroll px-6 py-3"
+          className="flex-1 overflow-y-auto meridian-scroll px-5 sm:px-6 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
         >
           {items.length === 0 ? (
             <div className="py-12 px-4 text-center text-xs space-y-2.5" style={{ color: 'var(--text-muted)' }}>

@@ -15,9 +15,12 @@ import {
 } from './components/Overlays/InsightsModal';
 import { SettingsModal, SettingsTab } from './components/Overlays/SettingsModal';
 import { WelcomeGuideModal } from './components/Overlays/WelcomeGuideModal';
+import { useCloudSync } from './hooks/useCloudSync';
 import { useCommandRegistry } from './hooks/useCommandRegistry';
 import { useDebouncedSave } from './hooks/useDebouncedSave';
+import { useViewportSize } from './hooks/useViewportSize';
 import { backupStorage } from './storage/backupStorage';
+import { clearLocalEntryDeletion } from './storage/cloudSync';
 import {
   BulkApplyMode,
   clearRecoverySnapshot,
@@ -69,6 +72,7 @@ export default function App() {
   const editorRef = useRef<CentredEditorHandle | null>(null);
   const hasTypedBeforeHydrationRef = useRef<boolean>(false);
   const dimTimerRef = useRef<number | null>(null);
+  const viewport = useViewportSize();
 
   const [settings, setSettings] = useState<EditorSettings>(() => ({ ...DEFAULT_SETTINGS }));
   const [entries, setEntries] = useState<JournalEntry[]>([]);
@@ -91,6 +95,7 @@ export default function App() {
     useState<ReflectionPeriod>('weekly');
   const [activePrompt, setActivePrompt] = useState<WritingPromptItem | null>(null);
   const [isTypingDimmed, setIsTypingDimmed] = useState<boolean>(false);
+  const [isZenFocus, setIsZenFocus] = useState<boolean>(false);
   const [renameSignal, setRenameSignal] = useState<number>(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
@@ -115,9 +120,18 @@ export default function App() {
   settingsRef.current = settings;
   const backupSnapshotsRef = useRef(backupSnapshots);
   backupSnapshotsRef.current = backupSnapshots;
+  const scheduleEntryCloudPushRef = useRef<(entry: JournalEntry) => void>(() => {});
+  const pushEntryDeletionToCloudRef = useRef<
+    (id: string, deletedAt: number, entryBeforeDelete?: JournalEntry | null) => void
+  >(() => {});
+  const scheduleSettingsCloudPushRef = useRef<
+    (nextSettings: EditorSettings, updatedAt: number) => void
+  >(() => {});
+  const syncNowRef = useRef<() => Promise<void>>(async () => {});
 
   const handleEntryPersisted = useCallback((saved: JournalEntry) => {
     setActionError(null);
+    clearLocalEntryDeletion(saved.id);
     setEntries((prev) => {
       const exists = prev.some((item) => item.id === saved.id);
       const next = exists
@@ -125,6 +139,7 @@ export default function App() {
         : [saved, ...prev];
       return next.sort((a, b) => b.updatedAt - a.updatedAt);
     });
+    scheduleEntryCloudPushRef.current(saved);
   }, []);
 
   const announce = useCallback((message: string) => {
@@ -135,7 +150,7 @@ export default function App() {
   }, []);
 
   const showFeedback = useCallback(
-    (message: string) => {
+    (message: string, durationMs: number = 2600) => {
       setFeedbackNotice(message);
       announce(message);
       if (feedbackTimerRef.current !== null) {
@@ -144,7 +159,7 @@ export default function App() {
       feedbackTimerRef.current = window.setTimeout(() => {
         setFeedbackNotice(null);
         feedbackTimerRef.current = null;
-      }, 2600);
+      }, durationMs);
     },
     [announce]
   );
@@ -161,6 +176,50 @@ export default function App() {
     delayMs: 420,
     onPersisted: handleEntryPersisted,
   });
+
+  const handleEntriesSynchronized = useCallback(
+    (nextEntries: JournalEntry[], updatedActiveEntry: JournalEntry | null) => {
+      setEntries(nextEntries);
+      if (updatedActiveEntry) {
+        cancelPendingSave(updatedActiveEntry.id);
+        setActiveEntry(updatedActiveEntry);
+        saveLastActiveEntryId(updatedActiveEntry.id);
+        resetStatus(
+          updatedActiveEntry.content.length > 0 || updatedActiveEntry.title ? 'saved' : 'idle'
+        );
+      }
+    },
+    [cancelPendingSave, resetStatus]
+  );
+
+  const handleSettingsSynchronized = useCallback((nextSettings: EditorSettings) => {
+    setSettings(nextSettings);
+  }, []);
+
+  const {
+    cloudUser,
+    cloudSyncStatus,
+    cloudSyncError,
+    lastCloudSyncedAt,
+    signInGoogle,
+    signOutGoogle,
+    syncNow,
+    scheduleEntryCloudPush,
+    pushEntryDeletionToCloud,
+    scheduleSettingsCloudPush,
+  } = useCloudSync({
+    entriesRef,
+    activeEntryRef,
+    settingsRef,
+    lastTypeAtRef,
+    onEntriesSynchronized: handleEntriesSynchronized,
+    onSettingsSynchronized: handleSettingsSynchronized,
+  });
+
+  scheduleEntryCloudPushRef.current = scheduleEntryCloudPush;
+  pushEntryDeletionToCloudRef.current = pushEntryDeletionToCloud;
+  scheduleSettingsCloudPushRef.current = scheduleSettingsCloudPush;
+  syncNowRef.current = syncNow;
 
   // Apply active theme palette, cursor colour, and font tokens synchronously
   useEffect(() => {
@@ -275,11 +334,13 @@ export default function App() {
   }, []);
 
   const handleUpdateSettings = useCallback((patch: Partial<EditorSettings>) => {
+    const now = Date.now();
     setSettings((prev) => {
       const next = { ...prev, ...patch };
       void journalStorage.saveSettings(next).catch(() => {
         setActionError('Unable to save appearance preferences locally.');
       });
+      scheduleSettingsCloudPushRef.current(next, now);
       return next;
     });
   }, []);
@@ -463,6 +524,11 @@ export default function App() {
   const handleDeleteEntry = useCallback(
     async (id: string) => {
       cancelPendingSave(id);
+      const entryBeforeDelete =
+        activeEntryRef.current.id === id
+          ? activeEntryRef.current
+          : entriesRef.current.find((item) => item.id === id) ?? null;
+
       try {
         await journalStorage.deleteEntry(id);
         clearRecoverySnapshot(id);
@@ -473,6 +539,8 @@ export default function App() {
         setActionError(msg);
         return;
       }
+
+      pushEntryDeletionToCloudRef.current(id, Date.now(), entryBeforeDelete);
 
       const remaining = entriesRef.current.filter((item) => item.id !== id);
       setEntries(remaining);
@@ -786,9 +854,11 @@ export default function App() {
       if (importedSettings) {
         setSettings(importedSettings);
         await journalStorage.saveSettings(importedSettings).catch(() => undefined);
+        scheduleSettingsCloudPushRef.current(importedSettings, Date.now());
       }
 
       await refreshBackupMetadata();
+      void syncNowRef.current().catch(() => undefined);
     },
     [
       flushPendingSave,
@@ -821,6 +891,7 @@ export default function App() {
       const nextEntries = await journalStorage.bulkApplyEntries(snapshot.entries, mode);
       syncAfterBulkJournalChange(nextEntries);
       await refreshBackupMetadata();
+      void syncNowRef.current().catch(() => undefined);
     },
     [
       flushPendingSave,
@@ -879,12 +950,33 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [getMergedCountableEntries, refreshBackupMetadata]);
 
+  const toggleZenFocus = useCallback(() => {
+    setActiveOverlay((prevOverlay) => {
+      if (prevOverlay !== null) {
+        markOnboardingSeen();
+      }
+      return null;
+    });
+    setIsZenFocus((prev) => {
+      const next = !prev;
+      showFeedback(
+        next ? 'Pure focus · Ctrl+F or Esc to show controls' : 'Controls restored',
+        next ? 1800 : 2200
+      );
+      return next;
+    });
+  }, [showFeedback]);
+
   useCommandRegistry({
     isOverlayOpen: activeOverlay !== null,
+    isZenFocus,
     hasActiveSearch: editorSearchHighlight !== null,
-    onToggleCommandPalette: () =>
-      setActiveOverlay((prev) => (prev === 'command' ? null : 'command')),
+    onToggleCommandPalette: () => {
+      setIsZenFocus(false);
+      setActiveOverlay((prev) => (prev === 'command' ? null : 'command'));
+    },
     onToggleSettings: () => {
+      setIsZenFocus(false);
       if (activeOverlay === 'settings') {
         setActiveOverlay(null);
       } else {
@@ -892,6 +984,7 @@ export default function App() {
       }
     },
     onToggleEntries: () => {
+      setIsZenFocus(false);
       setActiveOverlay((prev) => {
         if (prev === 'entries') return null;
         void flushPendingSave();
@@ -899,12 +992,18 @@ export default function App() {
       });
     },
     onToggleInsights: () => {
+      setIsZenFocus(false);
       setActiveOverlay((prev) => {
         if (prev === 'insights') return null;
         void flushPendingSave();
         setInsightsTab('overview');
         return 'insights';
       });
+    },
+    onToggleZenFocus: toggleZenFocus,
+    onExitZenFocus: () => {
+      setIsZenFocus(false);
+      showFeedback('Controls restored', 1800);
     },
     onEscape: closeOverlaysAndRefocus,
     onDismissSearch: dismissSearchHighlight,
@@ -1071,9 +1170,73 @@ export default function App() {
           setActiveOverlay('welcome');
         },
       },
+      {
+        id: 'pure-focus-mode',
+        label: isZenFocus ? 'Exit pure focus mode' : 'Enter pure focus mode',
+        keywords: 'focus zen pure distraction free hide buttons chrome clean minimal',
+        shortcut: 'Ctrl+F',
+        perform: toggleZenFocus,
+      },
+      {
+        id: 'toggle-cursor-center-lock',
+        label: settings.layout.lockCursorToCenter
+          ? 'Turn off centre-locked cursor (wrap lines)'
+          : 'Lock cursor at centre (unwrapped lines)',
+        keywords: 'cursor center centre lock typewriter nowrap extend scroll edge',
+        hint: settings.layout.lockCursorToCenter ? 'Active' : undefined,
+        perform: () => {
+          const nextVal = !settings.layout.lockCursorToCenter;
+          handleUpdateSettings({
+            layout: {
+              ...settings.layout,
+              lockCursorToCenter: nextVal,
+            },
+          });
+          showFeedback(
+            nextVal
+              ? 'Cursor locked at centre · lines extend until Enter'
+              : 'Column line wrapping restored'
+          );
+        },
+      },
+      ...(cloudUser
+        ? [
+            {
+              id: 'cloud-sync-now',
+              label: 'Sync journal with Google now',
+              keywords: 'google sync cloud backup upload download refresh account',
+              hint: cloudUser.email || cloudUser.displayName,
+              perform: () => {
+                void syncNow()
+                  .then(() => showFeedback('Journal synced with Google'))
+                  .catch((err) =>
+                    setActionError(err instanceof Error ? err.message : 'Cloud sync failed.')
+                  );
+              },
+            },
+            {
+              id: 'account-sync-settings',
+              label: 'Account & sync settings',
+              keywords: 'google account sync sign out cloud settings',
+              perform: () => openSettings('account'),
+            },
+          ]
+        : [
+            {
+              id: 'google-sign-in',
+              label: 'Sign in with Google to sync',
+              keywords: 'google sign in login account sync cloud backup save',
+              perform: () => {
+                void signInGoogle().catch((err) =>
+                  setActionError(err instanceof Error ? err.message : 'Google sign-in failed.')
+                );
+              },
+            },
+          ]),
     ];
   }, [
     activeEntry,
+    cloudUser,
     handleCreateBackupNow,
     handleCreateDailyEntry,
     handleCreateIndependentEntry,
@@ -1081,12 +1244,29 @@ export default function App() {
     handleOpenEntriesDrawer,
     handleOpenTodayDaily,
     handleUpdateSettings,
+    isZenFocus,
     openInsights,
     openSettings,
+    settings.layout,
     settings.theme,
+    showFeedback,
+    signInGoogle,
+    syncNow,
+    toggleZenFocus,
   ]);
 
   const combinedStorageError = saveError ?? actionError;
+  const visualKeyboardGap =
+    typeof window !== 'undefined' && viewport.isKeyboardOpen
+      ? Math.max(12, window.innerHeight - (viewport.offsetTop + viewport.height) + 12)
+      : 0;
+  const floatingBottomValue = viewport.isKeyboardOpen
+    ? `${visualKeyboardGap}px`
+    : 'max(0.75rem, env(safe-area-inset-bottom))';
+  const promptTopValue =
+    viewport.offsetTop > 0
+      ? `${viewport.offsetTop + 56}px`
+      : 'calc(3.5rem + env(safe-area-inset-top))';
 
   return (
     <main className="relative w-full h-full overflow-hidden">
@@ -1106,38 +1286,61 @@ export default function App() {
         layout={settings.layout}
         focus={settings.focus}
         isOverlayOpen={activeOverlay !== null}
+        isZenFocus={isZenFocus}
         searchHighlight={editorSearchHighlight}
         caretJumpRequest={caretJumpRequest}
       />
 
-      <EditorChrome
-        entryId={activeEntry.id}
-        entryTitle={activeEntry.title}
-        dateKey={activeEntry.dateKey}
-        entryKind={activeEntry.kind}
-        wordCount={activeEntry.wordCount}
-        saveStatus={saveStatus}
-        saveError={saveError}
-        isTypingDimmed={isTypingDimmed && activeOverlay === null}
-        renameSignal={renameSignal}
-        onOpenEntries={handleOpenEntriesDrawer}
-        onOpenTodayDaily={() => void handleOpenTodayDaily()}
-        onNewDailyEntry={() => void handleCreateDailyEntry()}
-        onNewIndependentEntry={() => void handleCreateIndependentEntry()}
-        onRenameCurrentEntry={(nextTitle) => void handleRenameEntry(activeEntry.id, nextTitle)}
-        onRetrySave={handleRetrySave}
-        onOpenInsights={() => openInsights('overview')}
-        onOpenSettings={() => openSettings('appearance')}
-        onOpenCommandPalette={() => setActiveOverlay('command')}
-        onRefocusEditor={() => window.requestAnimationFrame(() => editorRef.current?.focus())}
-      />
+      {!isZenFocus && (
+        <EditorChrome
+          entryId={activeEntry.id}
+          entryTitle={activeEntry.title}
+          dateKey={activeEntry.dateKey}
+          entryKind={activeEntry.kind}
+          wordCount={activeEntry.wordCount}
+          saveStatus={saveStatus}
+          saveError={saveError}
+          isTypingDimmed={isTypingDimmed && activeOverlay === null}
+          renameSignal={renameSignal}
+          onOpenEntries={handleOpenEntriesDrawer}
+          onOpenTodayDaily={() => void handleOpenTodayDaily()}
+          onNewDailyEntry={() => void handleCreateDailyEntry()}
+          onNewIndependentEntry={() => void handleCreateIndependentEntry()}
+          onRenameCurrentEntry={(nextTitle) => void handleRenameEntry(activeEntry.id, nextTitle)}
+          onRetrySave={handleRetrySave}
+          onOpenInsights={() => openInsights('overview')}
+          onOpenSettings={() => openSettings('appearance')}
+          onOpenCommandPalette={() => setActiveOverlay('command')}
+          onRefocusEditor={() => window.requestAnimationFrame(() => editorRef.current?.focus())}
+        />
+      )}
+
+      {isZenFocus && activeOverlay === null && (
+        <button
+          type="button"
+          onClick={toggleZenFocus}
+          aria-label="Exit pure focus mode"
+          className="meridian-touch-only fixed z-30 items-center px-3 py-2 text-xs rounded-md opacity-35 active:opacity-95 transition-opacity"
+          style={{
+            top:
+              viewport.offsetTop > 0
+                ? `${viewport.offsetTop + 10}px`
+                : 'max(0.625rem, env(safe-area-inset-top))',
+            right: 'max(0.75rem, env(safe-area-inset-right))',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          Exit focus
+        </button>
+      )}
 
       {/* Optional writing prompt reference whisper (never alters saved content) */}
-      {activePrompt && activeOverlay === null && (
+      {!isZenFocus && activePrompt && activeOverlay === null && !viewport.isKeyboardOpen && (
         <div
-          className={`fixed top-14 left-1/2 -translate-x-1/2 z-20 max-w-lg w-[calc(100%-2.5rem)] pointer-events-none transition-opacity duration-300 ${
+          className={`fixed left-1/2 -translate-x-1/2 z-20 max-w-lg w-[calc(100%-2.5rem)] pointer-events-none transition-opacity duration-300 ${
             isTypingDimmed ? 'opacity-20 hover:opacity-100' : 'opacity-80 hover:opacity-100'
           }`}
+          style={{ top: promptTopValue }}
         >
           <div
             className="pointer-events-auto flex items-start justify-between gap-3 px-4 py-2.5 rounded-md text-xs"
@@ -1173,10 +1376,13 @@ export default function App() {
       )}
 
       {/* Temporary unobtrusive search match navigator */}
-      {editorSearchHighlight && activeOverlay === null && (
+      {!isZenFocus && editorSearchHighlight && activeOverlay === null && (
         <div
-          className="fixed bottom-3 left-3 sm:left-8 z-30 inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1 rounded-md text-xs transition-opacity duration-200 max-w-[calc(100vw-7rem)]"
+          className={`fixed left-3 sm:left-8 z-30 inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1 rounded-md text-xs transition-opacity duration-200 ${
+            viewport.isKeyboardOpen ? 'max-w-[calc(100vw-1.5rem)]' : 'max-w-[calc(100vw-7rem)]'
+          }`}
           style={{
+            bottom: floatingBottomValue,
             backgroundColor: 'var(--bg-elevated)',
             border: '1px solid var(--border-hairline)',
             color: 'var(--text-secondary)',
@@ -1231,11 +1437,12 @@ export default function App() {
       )}
 
       {/* Quiet transient feedback or dismissible action error */}
-      {actionError && activeOverlay === null && (
+      {!isZenFocus && actionError && activeOverlay === null && (
         <div
           role="alert"
-          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs max-w-[calc(100vw-2rem)]"
+          className="fixed left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md text-xs max-w-[calc(100vw-2rem)]"
           style={{
+            bottom: floatingBottomValue,
             backgroundColor: 'var(--bg-elevated)',
             border: '1px solid rgba(239, 68, 68, 0.35)',
             color: '#EF4444',
@@ -1257,8 +1464,15 @@ export default function App() {
 
       {!actionError && feedbackNotice && activeOverlay === null && !editorSearchHighlight && (
         <div
-          className="fixed bottom-4 left-4 sm:left-8 z-20 pointer-events-none text-xs transition-opacity duration-200"
-          style={{ color: 'var(--text-muted)' }}
+          className={`fixed z-20 pointer-events-none text-xs transition-opacity duration-200 ${
+            isZenFocus ? 'left-1/2 -translate-x-1/2 text-center' : 'left-4 sm:left-8'
+          }`}
+          style={{
+            bottom: viewport.isKeyboardOpen
+              ? `${visualKeyboardGap + 4}px`
+              : 'max(1rem, env(safe-area-inset-bottom))',
+            color: 'var(--text-muted)',
+          }}
         >
           {feedbackNotice}
         </div>
@@ -1303,6 +1517,13 @@ export default function App() {
           markOnboardingSeen();
           setActiveOverlay('welcome');
         }}
+        cloudUser={cloudUser}
+        cloudSyncStatus={cloudSyncStatus}
+        cloudSyncError={cloudSyncError}
+        lastCloudSyncedAt={lastCloudSyncedAt}
+        onSignInGoogle={signInGoogle}
+        onSignOutGoogle={signOutGoogle}
+        onSyncNow={syncNow}
         onClose={closeOverlaysAndRefocus}
       />
 

@@ -237,7 +237,7 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6 meridian-modal-backdrop"
       style={{ backgroundColor: 'rgba(0, 0, 0, 0.45)' }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -249,7 +249,7 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
       <div
         ref={modalPanelRef}
         tabIndex={-1}
-        className="w-full max-w-3xl max-h-[92dvh] sm:max-h-[88vh] flex flex-col rounded-lg overflow-hidden meridian-palette-enter"
+        className="w-full max-w-3xl max-h-[calc(100dvh-1.5rem)] sm:max-h-[88vh] flex flex-col rounded-lg overflow-hidden meridian-palette-enter meridian-modal-surface"
         style={{
           backgroundColor: 'var(--bg-elevated)',
           border: '1px solid var(--border-hairline)',
@@ -1548,14 +1548,14 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
 
         {/* Footer */}
         <div
-          className="px-6 py-3 border-t flex items-center justify-between text-xs shrink-0"
+          className="px-5 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:py-3 border-t flex items-center justify-between text-xs shrink-0 gap-3"
           style={{
             borderColor: 'var(--border-hairline)',
             color: 'var(--text-muted)',
           }}
         >
-          <span>Calculated locally · Never leaves your device</span>
-          <span>Esc to return to writing</span>
+          <span>Saved in your journal</span>
+          <span className="hidden sm:inline">Esc to return to writing</span>
         </div>
       </div>
     </div>

@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { AlertCircle, Download, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { CloudSyncUser } from '../../storage/cloudSync';
 import { BulkApplyMode, StorageUsageEstimate } from '../../storage/journalStorage';
 import {
   BackupConfig,
@@ -22,6 +23,8 @@ interface DataManagementPanelProps {
   snapshots: LocalBackupSnapshot[];
   storageUsage: StorageUsageEstimate;
   cursorColor: string;
+  cloudUser?: CloudSyncUser | null;
+  onOpenAccountSync?: () => void;
   onUpdateBackupConfig: (patch: Partial<BackupConfig>) => void;
   onExportEntries: (entriesToExport: JournalEntry[], format: ExportFormat) => Promise<void>;
   onImportEntries: (
@@ -54,6 +57,8 @@ export const DataManagementPanel: React.FC<DataManagementPanelProps> = ({
   snapshots,
   storageUsage,
   cursorColor,
+  cloudUser = null,
+  onOpenAccountSync,
   onUpdateBackupConfig,
   onExportEntries,
   onImportEntries,
@@ -250,7 +255,38 @@ export const DataManagementPanel: React.FC<DataManagementPanelProps> = ({
         </div>
 
         <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-          Journal entries and local backups stay in this browser on your device and are never uploaded. Browser storage is not encrypted and does not protect against clearing site data or device loss—export a JSON file regularly for safekeeping.
+          {cloudUser ? (
+            <>
+              Entries are stored locally in this browser and synced with your Google account ({cloudUser.email || cloudUser.displayName}).{' '}
+              {onOpenAccountSync && (
+                <button
+                  type="button"
+                  onClick={onOpenAccountSync}
+                  className="underline underline-offset-4"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Manage sync
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              Journal entries and local backups stay in this browser on your device.{' '}
+              {onOpenAccountSync && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onOpenAccountSync}
+                    className="underline underline-offset-4"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    Sign in with Google
+                  </button>{' '}
+                  to sync entries and settings across devices, or export a JSON backup regularly.
+                </>
+              )}
+            </>
+          )}
         </p>
       </section>
 
@@ -298,7 +334,7 @@ export const DataManagementPanel: React.FC<DataManagementPanelProps> = ({
           </div>
 
           {exportScope === 'date-range' && (
-            <div className="grid grid-cols-2 gap-3 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <label className="text-xs space-y-1 block">
                 <span style={{ color: 'var(--text-muted)' }}>From</span>
                 <input
@@ -645,6 +681,7 @@ export const DataManagementPanel: React.FC<DataManagementPanelProps> = ({
                   setImportPreview(null);
                   setConfirmReplaceImport(false);
                 }}
+                className="px-2 py-1.5"
                 style={{ color: 'var(--text-muted)' }}
               >
                 Cancel
@@ -738,7 +775,7 @@ export const DataManagementPanel: React.FC<DataManagementPanelProps> = ({
             />
           </label>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="space-y-1 block">
               <span style={{ color: 'var(--text-muted)' }}>Frequency</span>
               <select

@@ -58,6 +58,7 @@ export interface EditorLayoutGeometry {
   lineHeightPx: number;
   lineStepPx: number;
   paragraphGapPx: number;
+  lockCursorToCenter: boolean;
 }
 
 export interface VisualLineSegment {
@@ -127,6 +128,7 @@ export function computeEditorGeometry(
     lineHeightPx,
     lineStepPx,
     paragraphGapPx,
+    lockCursorToCenter: Boolean(layout.lockCursorToCenter),
   };
 }
 
@@ -144,9 +146,9 @@ export function computeCenteredVisualLineX(
 
 /**
  * Computes the left X coordinate for the active editing line so that the caret
- * remains anchored at the horizontal viewport centre while text before and after
- * the caret extends naturally in opposite directions (clamped within the centred
- * writing column bounds when a line exceeds half writing width).
+ * remains anchored at the horizontal viewport centre. When lockCursorToCenter is
+ * enabled, lines never wrap and are never clamped to column edges so the caret
+ * stays fixed at anchorX until the line is finished.
  */
 export function computeActiveVisualLineX(
   vLine: Pick<VisualLineMetrics, 'naturalWidth' | 'caretLocalX'>,
@@ -154,11 +156,15 @@ export function computeActiveVisualLineX(
   padX: number,
   _viewportWidth: number,
   writingWidth: number,
-  anchorX: number
+  anchorX: number,
+  lockCursorToCenter: boolean = false
 ): number {
+  const idealX = anchorX - vLine.caretLocalX * depthScale;
+  if (lockCursorToCenter) {
+    return idealX;
+  }
   const columnLeft = Math.max(padX, anchorX - writingWidth / 2);
   const visWidth = Math.min(writingWidth, vLine.naturalWidth * depthScale);
-  const idealX = anchorX - vLine.caretLocalX * depthScale;
   const maxX = Math.max(columnLeft, columnLeft + writingWidth - visWidth);
   return Math.max(columnLeft, Math.min(maxX, idealX));
 }
@@ -170,7 +176,8 @@ export function computeVisualLineX(
   padX: number,
   viewportWidth: number,
   writingWidth: number,
-  anchorX: number
+  anchorX: number,
+  lockCursorToCenter: boolean = false
 ): number {
   if (isActiveAndEditing) {
     return computeActiveVisualLineX(
@@ -179,7 +186,8 @@ export function computeVisualLineX(
       padX,
       viewportWidth,
       writingWidth,
-      anchorX
+      anchorX,
+      lockCursorToCenter
     );
   }
   return computeCenteredVisualLineX(vLine, depthScale, anchorX);
@@ -589,6 +597,39 @@ export function measureVisualDocument(
 
     if (cached && cached.text === pText) {
       segments = cached.segments;
+    } else if (geometry.lockCursorToCenter) {
+      if (pText.length === 0) {
+        segments = [
+          {
+            text: '',
+            localStart: 0,
+            localEnd: 0,
+            naturalWidth: 0,
+            visibleWidth: 0,
+            isWrappedPart: false,
+          },
+        ];
+      } else {
+        singleLineMeasureEl.textContent = pText;
+        const natWidth = singleLineMeasureEl.getBoundingClientRect().width;
+        const visWidth = measureTrimmedVisibleWidth(
+          singleLineMeasureEl,
+          pText,
+          natWidth,
+          true
+        );
+        segments = [
+          {
+            text: pText,
+            localStart: 0,
+            localEnd: pText.length,
+            naturalWidth: natWidth,
+            visibleWidth: visWidth,
+            isWrappedPart: false,
+          },
+        ];
+      }
+      paragraphCache.set(pIdx, { text: pText, segments });
     } else {
       const wrapEl = wrappedMeasureRoot.children[pIdx] as HTMLElement;
       wrapEl.style.width = `${writingWidth}px`;
@@ -628,7 +669,7 @@ export function measureVisualDocument(
           singleLineMeasureEl,
           seg.text,
           localOffset,
-          writingWidth
+          geometry.lockCursorToCenter ? Number.POSITIVE_INFINITY : writingWidth
         );
       }
 

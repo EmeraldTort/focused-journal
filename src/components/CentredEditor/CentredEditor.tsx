@@ -61,6 +61,7 @@ interface CentredEditorProps {
   layout: WritingLayoutSettings;
   focus: FocusBehaviorSettings;
   isOverlayOpen: boolean;
+  isZenFocus?: boolean;
   searchHighlight?: SearchHighlightInput | null;
   caretJumpRequest?: CaretJumpRequest | null;
 }
@@ -248,6 +249,7 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
       layout,
       focus,
       isOverlayOpen,
+      isZenFocus = false,
       searchHighlight = null,
       caretJumpRequest = null,
     },
@@ -305,7 +307,7 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
     const caretElRef = useRef<HTMLDivElement | null>(null);
     const activeLineMarkerRef = useRef<HTMLDivElement | null>(null);
 
-    const [isFocused, setIsFocused] = useState<boolean>(true);
+    const [isFocused, setIsFocused] = useState<boolean>(false);
     const [isActivelyTyping, setIsActivelyTyping] = useState<boolean>(false);
     const [fontsReadyTick, setFontsReadyTick] = useState<number>(0);
 
@@ -417,8 +419,11 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
       startX: number;
       startY: number;
       lastY: number;
+      lastTime: number;
+      velocityY: number;
       isScrolling: boolean;
     } | null>(null);
+    const touchInertiaRafRef = useRef<number | null>(null);
     const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
 
     useEffect(() => {
@@ -447,7 +452,7 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
       } catch {
         // Ignore
       }
-      setIsFocused(true);
+      setIsFocused(document.activeElement === ta);
     }, []);
 
     useImperativeHandle(
@@ -485,6 +490,7 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
         columnWidth,
         lineHeightPx,
         lineStepPx,
+        lockCursorToCenter,
       } = latestGeometry;
       const isScrolledAway = Math.abs(scrollY) > 2;
       const overscanPx = Math.max(120, lineHeightPx * 2);
@@ -550,7 +556,8 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
           padX,
           viewportWidth,
           columnWidth,
-          anchorX
+          anchorX,
+          lockCursorToCenter
         );
 
         if (pos.lastModeActive !== isActiveMode) {
@@ -585,7 +592,9 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
             slotEl.style.display = '';
             hiddenSet.delete(i);
           }
-          const visWidth = Math.min(columnWidth, vLine.naturalWidth * depthScale);
+          const visWidth = lockCursorToCenter
+            ? vLine.naturalWidth * depthScale
+            : Math.min(columnWidth, vLine.naturalWidth * depthScale);
           slotEl.style.width = `${Math.max(1, visWidth)}px`;
           slotEl.style.transform = `translate3d(${lineX.toFixed(2)}px, ${screenTop.toFixed(2)}px, 0)`;
           slotEl.style.opacity = finalOpacity.toFixed(3);
@@ -634,6 +643,7 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
         const markerTop = activeLineScreenCenterY - markerHeight / 2;
         const showMarker =
           latestMeasurement.visualLines.length > 1 &&
+          (!lockCursorToCenter || activeLineScreenX >= 20) &&
           activeLineScreenCenterY > -24 &&
           activeLineScreenCenterY < viewportHeight + 24;
         markerEl.style.display = showMarker ? '' : 'none';
@@ -680,7 +690,8 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
                   latestGeometry.padX,
                   latestGeometry.viewportWidth,
                   latestGeometry.columnWidth,
-                  latestGeometry.anchorX
+                  latestGeometry.anchorX,
+                  latestGeometry.lockCursorToCenter
                 )
               : latestGeometry.anchorX;
             return { y: t.y, xShift: 0, lastModeActive: isActiveMode, lastRenderedX: x };
@@ -770,11 +781,20 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
     useEffect(() => {
       return () => {
         if (rafIdRef.current !== null) window.cancelAnimationFrame(rafIdRef.current);
+        if (touchInertiaRafRef.current !== null) window.cancelAnimationFrame(touchInertiaRafRef.current);
         if (typingIdleTimerRef.current !== null) window.clearTimeout(typingIdleTimerRef.current);
       };
     }, []);
 
+    const cancelTouchInertia = useCallback(() => {
+      if (touchInertiaRafRef.current !== null) {
+        window.cancelAnimationFrame(touchInertiaRafRef.current);
+        touchInertiaRafRef.current = null;
+      }
+    }, []);
+
     const bakeScrollOffsetBeforeEdit = useCallback(() => {
+      cancelTouchInertia();
       const sy = scrollOffsetYRef.current;
       if (Math.abs(sy) < 0.01) {
         scrollOffsetYRef.current = 0;
@@ -807,7 +827,7 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
         selectionRef.current = { start: selStart, end: selEnd, direction: selDir };
 
         const activeCaretGlobal = selDir === 'backward' ? selStart : selEnd;
-        const cacheConfigKey = `${geometry.writingWidth}|${typography.fontId}|${effectiveFontSize}|${resolvedFontWeight}|${typography.letterSpacing}|${geometry.lineHeightPx}|${geometry.lineStepPx}|${geometry.paragraphGapPx}|${fontsReadyTick}`;
+        const cacheConfigKey = `${geometry.writingWidth}|${geometry.lockCursorToCenter ? '1' : '0'}|${typography.fontId}|${effectiveFontSize}|${resolvedFontWeight}|${typography.letterSpacing}|${geometry.lineHeightPx}|${geometry.lineStepPx}|${geometry.paragraphGapPx}|${fontsReadyTick}`;
 
         const measured = measureVisualDocument(
           wrapRoot,
@@ -845,7 +865,8 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
           geometry.padX,
           geometry.viewportWidth,
           geometry.columnWidth,
-          geometry.anchorX
+          geometry.anchorX,
+          geometry.lockCursorToCenter
         );
 
         const isValueEdit = prevMeasuredValueRef.current !== currentValue;
@@ -884,7 +905,8 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
             geometry.padX,
             geometry.viewportWidth,
             geometry.columnWidth,
-            geometry.anchorX
+            geometry.anchorX,
+            geometry.lockCursorToCenter
           );
           return {
             y,
@@ -914,7 +936,8 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
             geometry.padX,
             geometry.viewportWidth,
             geometry.columnWidth,
-            geometry.anchorX
+            geometry.anchorX,
+            geometry.lockCursorToCenter
           );
           const xShift = resetXShift ? 0 : oldPos.lastRenderedX - newBaseX;
           return {
@@ -1073,6 +1096,7 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
       geometry.lineHeightPx,
       geometry.lineStepPx,
       geometry.paragraphGapPx,
+      geometry.lockCursorToCenter,
       effectiveFontSize,
       typography.fontId,
       resolvedFontWeight,
@@ -1305,11 +1329,14 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
 
     const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
       if (isOverlayOpen || e.touches.length !== 1) return;
+      cancelTouchInertia();
       const touch = e.touches[0];
       touchStateRef.current = {
         startX: touch.clientX,
         startY: touch.clientY,
         lastY: touch.clientY,
+        lastTime: performance.now(),
+        velocityY: 0,
         isScrolling: false,
       };
     };
@@ -1318,24 +1345,54 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
       if (isOverlayOpen || e.touches.length !== 1 || !touchStateRef.current) return;
       const touch = e.touches[0];
       const state = touchStateRef.current;
+      const now = performance.now();
+      const dt = Math.max(1, now - state.lastTime);
       const dy = state.lastY - touch.clientY;
       const totalDy = Math.abs(touch.clientY - state.startY);
       const totalDx = Math.abs(touch.clientX - state.startX);
 
-      if (!state.isScrolling && (totalDy > 8 || totalDx > 8)) {
+      if (!state.isScrolling && (totalDy > 10 || totalDx > 10)) {
         state.isScrolling = true;
       }
 
       if (state.isScrolling && measurementRef.current.visualLines.length > 1) {
+        const instVel = dy / dt;
+        state.velocityY = state.velocityY * 0.45 + instVel * 0.55;
         applyScrollDelta(dy);
       }
       state.lastY = touch.clientY;
+      state.lastTime = now;
     };
 
     const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
       const state = touchStateRef.current;
       touchStateRef.current = null;
-      if (!state || state.isScrolling || isOverlayOpen) return;
+      if (!state || isOverlayOpen) return;
+
+      if (state.isScrolling) {
+        if (
+          !reducedMotionRef.current &&
+          measurementRef.current.visualLines.length > 1 &&
+          Math.abs(state.velocityY) > 0.14
+        ) {
+          let velocity = Math.max(-2.6, Math.min(2.6, state.velocityY));
+          let prevTime = performance.now();
+          const glide = (now: number) => {
+            const dt = Math.min(32, Math.max(4, now - prevTime));
+            prevTime = now;
+            const delta = velocity * dt;
+            if (Math.abs(delta) < 0.35) {
+              touchInertiaRafRef.current = null;
+              return;
+            }
+            applyScrollDelta(delta);
+            velocity *= Math.pow(0.92, dt / 16);
+            touchInertiaRafRef.current = window.requestAnimationFrame(glide);
+          };
+          touchInertiaRafRef.current = window.requestAnimationFrame(glide);
+        }
+        return;
+      }
 
       const touch = e.changedTouches[0];
       const ta = textareaRef.current;
@@ -1442,6 +1499,12 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
             position: 'absolute',
             inset: 0,
             pointerEvents: 'none',
+            maskImage: geometry.lockCursorToCenter
+              ? 'linear-gradient(to right, transparent 0px, black clamp(20px, 6vw, 44px), black calc(100% - clamp(20px, 6vw, 44px)), transparent 100%)'
+              : undefined,
+            WebkitMaskImage: geometry.lockCursorToCenter
+              ? 'linear-gradient(to right, transparent 0px, black clamp(20px, 6vw, 44px), black calc(100% - clamp(20px, 6vw, 44px)), transparent 100%)'
+              : undefined,
           }}
         >
           {measurement.visualLines.map((vLine) => (
@@ -1497,8 +1560,8 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
             fontWeight: resolvedFontWeight,
             lineHeight: `${geometry.lineHeightPx}px`,
             letterSpacing: letterSpacingCss,
-            whiteSpace: 'pre-wrap',
-            overflowWrap: 'break-word',
+            whiteSpace: geometry.lockCursorToCenter ? 'pre' : 'pre-wrap',
+            overflowWrap: geometry.lockCursorToCenter ? 'normal' : 'break-word',
             wordBreak: 'normal',
             opacity: 0,
             pointerEvents: 'none',
@@ -1549,7 +1612,7 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
         )}
 
         {/* Disappearing empty-page whisper beneath the centred caret */}
-        {value.length === 0 && !isOverlayOpen && (
+        {value.length === 0 && !isOverlayOpen && !isZenFocus && (
           <div
             aria-hidden="true"
             className="pointer-events-none select-none text-center px-6"

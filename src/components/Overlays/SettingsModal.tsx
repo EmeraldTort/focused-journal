@@ -9,12 +9,14 @@ import {
   JournalEntry,
   LocalBackupSnapshot,
 } from '../../types/journal';
+import { CloudSyncStatus, CloudSyncUser } from '../../storage/cloudSync';
 import { ExportFormat } from '../../utils/journalExport';
 import { MeridianMark } from '../MeridianMark';
+import { AccountSyncPanel } from './AccountSyncPanel';
 import { AppearanceSettingsPanel } from './AppearanceSettingsPanel';
 import { DataManagementPanel } from './DataManagementPanel';
 
-export type SettingsTab = 'appearance' | 'data';
+export type SettingsTab = 'appearance' | 'data' | 'account';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -40,6 +42,13 @@ interface SettingsModalProps {
   ) => Promise<void>;
   onDeleteSnapshot: (id: string) => Promise<void>;
   onOpenWelcomeGuide?: () => void;
+  cloudUser: CloudSyncUser | null;
+  cloudSyncStatus: CloudSyncStatus;
+  cloudSyncError: string | null;
+  lastCloudSyncedAt: number | null;
+  onSignInGoogle: () => Promise<void>;
+  onSignOutGoogle: () => Promise<void>;
+  onSyncNow: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -58,6 +67,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRestoreSnapshot,
   onDeleteSnapshot,
   onOpenWelcomeGuide,
+  cloudUser,
+  cloudSyncStatus,
+  cloudSyncError,
+  lastCloudSyncedAt,
+  onSignInGoogle,
+  onSignOutGoogle,
+  onSyncNow,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
@@ -148,7 +164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6 meridian-modal-backdrop"
       style={{ backgroundColor: 'rgba(0, 0, 0, 0.45)' }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -162,7 +178,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         tabIndex={-1}
         className={`w-full ${
           activeTab === 'appearance' ? 'max-w-4xl' : 'max-w-xl'
-        } max-h-[92dvh] sm:max-h-[88vh] flex flex-col rounded-lg overflow-hidden transition-[max-width] duration-150`}
+        } max-h-[calc(100dvh-1.5rem)] sm:max-h-[88vh] flex flex-col rounded-lg overflow-hidden transition-[max-width] duration-150 meridian-palette-enter meridian-modal-surface`}
         style={{
           backgroundColor: 'var(--bg-elevated)',
           border: '1px solid var(--border-hairline)',
@@ -191,11 +207,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
 
-          <div role="tablist" aria-label="Settings sections" className="flex items-center gap-6">
+          <div role="tablist" aria-label="Settings sections" className="flex items-center gap-6 overflow-x-auto">
             {(
               [
                 { id: 'appearance', label: 'Appearance' },
                 { id: 'data', label: 'Data & backups' },
+                { id: 'account', label: 'Account & sync' },
               ] as const
             ).map((tab) => {
               const selected = activeTab === tab.id;
@@ -237,13 +254,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onRevertSession={handleRevertSession}
               onResetAll={handleResetAllAppearance}
             />
-          ) : (
+          ) : activeTab === 'data' ? (
             <DataManagementPanel
               entries={entries}
               settings={settings}
               snapshots={snapshots}
               storageUsage={storageUsage}
               cursorColor={settings.cursorColor}
+              cloudUser={cloudUser}
+              onOpenAccountSync={() => setActiveTab('account')}
               onUpdateBackupConfig={handleUpdateBackupConfig}
               onExportEntries={onExportEntries}
               onImportEntries={onImportEntries}
@@ -252,11 +271,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onRestoreSnapshot={onRestoreSnapshot}
               onDeleteSnapshot={onDeleteSnapshot}
             />
+          ) : (
+            <AccountSyncPanel
+              user={cloudUser}
+              syncStatus={cloudSyncStatus}
+              syncError={cloudSyncError}
+              lastSyncedAt={lastCloudSyncedAt}
+              entryCount={entries.filter((e) => e.content.length > 0 || Boolean(e.title?.trim())).length}
+              cursorColor={settings.cursorColor}
+              onSignInGoogle={onSignInGoogle}
+              onSignOutGoogle={onSignOutGoogle}
+              onSyncNow={onSyncNow}
+            />
           )}
         </div>
 
         <div
-          className="px-5 sm:px-6 py-3.5 flex items-center justify-between gap-4 border-t shrink-0"
+          className="px-5 sm:px-6 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:py-3.5 flex items-center justify-between gap-4 border-t shrink-0"
           style={{ borderColor: 'var(--border-hairline)' }}
         >
           <div className="flex items-center gap-3 min-w-0 flex-wrap">

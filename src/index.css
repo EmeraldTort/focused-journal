@@ -41,8 +41,17 @@ body,
   color: var(--text-primary);
   font-family: var(--font-sans);
   overscroll-behavior: none;
+  transition: background-color 220ms ease, color 220ms ease;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html,
+  body,
+  #root {
+    transition: none;
+  }
 }
 
 /* Native textarea reset so it stays visually silent while handling all input */
@@ -66,23 +75,19 @@ body,
   color: transparent;
 }
 
-/* Crisp custom caret blink */
+/* Gentle, calm editorial caret breath */
 @keyframes meridian-caret-blink {
   0%,
-  46% {
-    opacity: 1;
-  }
-  50%,
-  96% {
-    opacity: 0;
-  }
   100% {
     opacity: 1;
+  }
+  50% {
+    opacity: 0.22;
   }
 }
 
 .meridian-caret-blinking {
-  animation: meridian-caret-blink 1.06s step-end infinite;
+  animation: meridian-caret-blink 1.24s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -120,6 +125,17 @@ body,
   animation: meridian-palette-in 150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+.meridian-modal-backdrop {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.meridian-modal-surface {
+  box-shadow:
+    0 24px 64px -18px rgba(0, 0, 0, 0.34),
+    0 4px 16px -4px rgba(0, 0, 0, 0.14);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .meridian-palette-enter {
     animation: none;
@@ -134,6 +150,17 @@ body,
 @media (hover: none), (pointer: coarse) {
   .meridian-touch-visible {
     opacity: 0.72 !important;
+  }
+}
+
+/* Touch-only fallback affordances (hidden on fine-pointer desktop devices) */
+.meridian-touch-only {
+  display: inline-flex;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .meridian-touch-only {
+    display: none !important;
   }
 }
 
@@ -152,4 +179,12 @@ button,
 [role="tab"],
 select {
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (max-width: 639px) and (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  select {
+    font-size: 16px;
+  }
 }

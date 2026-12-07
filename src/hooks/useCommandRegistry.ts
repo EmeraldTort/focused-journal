@@ -5,8 +5,11 @@ interface ShortcutHandlers {
   onToggleSettings: () => void;
   onToggleEntries: () => void;
   onToggleInsights: () => void;
+  onToggleZenFocus: () => void;
+  onExitZenFocus?: () => void;
   onEscape: () => void;
   isOverlayOpen: boolean;
+  isZenFocus?: boolean;
   hasActiveSearch?: boolean;
   onDismissSearch?: () => void;
   onNextMatch?: () => void;
@@ -25,8 +28,11 @@ export function useCommandRegistry(handlers: ShortcutHandlers): void {
         onToggleSettings,
         onToggleEntries,
         onToggleInsights,
+        onToggleZenFocus,
+        onExitZenFocus,
         onEscape,
         isOverlayOpen,
+        isZenFocus,
         hasActiveSearch,
         onDismissSearch,
         onNextMatch,
@@ -39,6 +45,12 @@ export function useCommandRegistry(handlers: ShortcutHandlers): void {
       if (isMod && !event.altKey && !event.shiftKey && key === 'k') {
         event.preventDefault();
         onToggleCommandPalette();
+        return;
+      }
+
+      if (isMod && !event.altKey && !event.shiftKey && key === 'f') {
+        event.preventDefault();
+        onToggleZenFocus();
         return;
       }
 
@@ -79,6 +91,9 @@ export function useCommandRegistry(handlers: ShortcutHandlers): void {
         } else if (hasActiveSearch) {
           event.preventDefault();
           onDismissSearch?.();
+        } else if (isZenFocus) {
+          event.preventDefault();
+          onExitZenFocus?.();
         }
       }
     };

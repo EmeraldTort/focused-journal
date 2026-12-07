@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BarChart2, Pencil, Plus, Search, SlidersHorizontal } from 'lucide-react';
+import { useViewportSize } from '../../hooks/useViewportSize';
 import { EntryKind, SaveStatus } from '../../types/journal';
 import { formatEntryDateLabel, getLocalDateKey } from '../../utils/date';
 
@@ -52,6 +53,7 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
 
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const newMenuRef = useRef<HTMLDivElement | null>(null);
+  const viewport = useViewportSize();
 
   const todayKey = getLocalDateKey();
   const isOnTodayDaily = entryKind === 'daily' && dateKey === todayKey;
@@ -135,7 +137,15 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
   return (
     <>
       <header
-        className={`group/header fixed top-0 left-0 right-0 z-30 flex items-center justify-between gap-2 sm:gap-4 px-4 sm:px-8 py-3 sm:py-4 pointer-events-none transition-opacity duration-300 ${chromeOpacityClass}`}
+        className={`group/header fixed z-30 flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-8 py-2.5 sm:py-4 pointer-events-none transition-opacity duration-300 ${chromeOpacityClass}`}
+        style={{
+          top: `${viewport.offsetTop}px`,
+          left: `${viewport.offsetLeft}px`,
+          width: `${viewport.width}px`,
+          paddingTop: 'max(0.625rem, env(safe-area-inset-top))',
+          paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
+          paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
+        }}
       >
         <div className="flex items-center gap-1 min-w-0 pointer-events-auto">
           {isRenaming ? (
@@ -156,7 +166,7 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
               onBlur={commitTitle}
               placeholder="Title (optional)…"
               aria-label="Entry title"
-              className="w-44 sm:w-64 px-2 py-1.5 text-xs rounded-sm outline-none"
+              className="w-44 sm:w-64 px-2 py-1.5 text-base sm:text-xs rounded-sm outline-none"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
                 border: '1px solid var(--border-strong)',
@@ -169,10 +179,10 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
                 type="button"
                 onClick={onOpenEntries}
                 title="Open journal history (Ctrl+J)"
-                className="group inline-flex items-center gap-1.5 sm:gap-2 min-h-10 px-2 -ml-2 text-xs tracking-normal min-w-0 transition-colors rounded-sm"
+                className="group inline-flex items-center gap-1.5 sm:gap-2 min-h-10 px-2 sm:px-2.5 -ml-2 sm:-ml-2.5 text-xs tracking-normal min-w-0 transition-colors rounded-md hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                <span className="truncate max-w-[126px] sm:max-w-[280px] group-hover:underline underline-offset-4">
+                <span className="truncate max-w-[112px] sm:max-w-[280px] group-hover:underline underline-offset-4">
                   {primaryLabel}
                 </span>
                 <span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>
@@ -191,7 +201,7 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
                 }}
                 title="Rename entry"
                 aria-label="Rename entry"
-                className="meridian-touch-visible inline-flex items-center justify-center min-w-10 min-h-10 -ml-1 opacity-0 group-hover/header:opacity-65 focus-visible:opacity-100 hover:!opacity-100 transition-opacity shrink-0 rounded-sm"
+                className="hidden sm:inline-flex items-center justify-center min-w-10 min-h-10 -ml-1 opacity-0 group-hover/header:opacity-65 focus-visible:opacity-100 hover:!opacity-100 transition-opacity shrink-0 rounded-sm"
                 style={{ color: 'var(--text-muted)' }}
               >
                 <Pencil className="w-3.5 h-3.5" strokeWidth={1.6} />
@@ -200,7 +210,7 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1 sm:gap-3.5 shrink-0 pointer-events-auto">
+        <div className="flex items-center gap-0.5 sm:gap-3.5 shrink-0 pointer-events-auto">
           {statusText &&
             (saveStatus === 'error' ? (
               <button
@@ -213,7 +223,7 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
               </button>
             ) : (
               <span
-                className="hidden xs:inline sm:inline text-xs tabular-nums whitespace-nowrap shrink-0"
+                className="hidden sm:inline text-xs tabular-nums whitespace-nowrap shrink-0"
                 style={{ color: 'var(--text-muted)' }}
               >
                 {statusText}
@@ -247,7 +257,9 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
 
             {isNewMenuOpen && (
               <div
-                className="absolute right-0 mt-1 w-48 py-1 rounded-md shadow-sm"
+                role="menu"
+                aria-label="Create new entry"
+                className="meridian-palette-enter meridian-modal-surface absolute right-0 mt-1.5 w-48 py-1 rounded-md"
                 style={{
                   backgroundColor: 'var(--bg-elevated)',
                   border: '1px solid var(--border-hairline)',
@@ -256,21 +268,23 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
               >
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     setIsNewMenuOpen(false);
                     onNewDailyEntry();
                   }}
-                  className="w-full text-left px-3.5 py-2 text-xs hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
+                  className="w-full text-left px-3.5 py-2.5 text-xs hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
                 >
                   New daily entry
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => {
                     setIsNewMenuOpen(false);
                     onNewIndependentEntry();
                   }}
-                  className="w-full text-left px-3.5 py-2 text-xs hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
+                  className="w-full text-left px-3.5 py-2.5 text-xs hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap"
                 >
                   New independent note
                 </button>
@@ -326,9 +340,13 @@ export const EditorChrome: React.FC<EditorChromeProps> = ({
         </div>
       </header>
 
-      {wordCount > 0 && (
+      {wordCount > 0 && !viewport.isKeyboardOpen && (
         <div
-          className={`fixed bottom-4 right-4 sm:right-8 z-30 pointer-events-none transition-opacity duration-300 ${chromeOpacityClass}`}
+          className={`fixed z-30 pointer-events-none transition-opacity duration-300 ${chromeOpacityClass}`}
+          style={{
+            bottom: 'max(1.1rem, env(safe-area-inset-bottom))',
+            right: 'max(1rem, env(safe-area-inset-right))',
+          }}
         >
           <span
             className="text-xs tabular-nums whitespace-nowrap"
