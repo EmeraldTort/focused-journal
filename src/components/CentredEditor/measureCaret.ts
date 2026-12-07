@@ -273,6 +273,22 @@ function measureTrimmedVisibleWidth(
   return singleLineEl.getBoundingClientRect().width;
 }
 
+function pickLastVisibleRect(rects: ArrayLike<DOMRect>): DOMRect | null {
+  let fallbackHeightRect: DOMRect | null = null;
+  for (let rIdx = rects.length - 1; rIdx >= 0; rIdx--) {
+    const r = rects[rIdx];
+    if (r.height > 0.01) {
+      if (r.width > 0.01) {
+        return r;
+      }
+      if (!fallbackHeightRect) {
+        fallbackHeightRect = r;
+      }
+    }
+  }
+  return fallbackHeightRect;
+}
+
 /**
  * Extracts exact browser-wrapped visual line segments from a paragraph element
  * using binary search over DOM Range.getClientRects().
@@ -332,7 +348,7 @@ function extractParagraphVisualSegments(
 
   const range = document.createRange();
   const segments: VisualLineSegment[] = [];
-  const rowThreshold = lineHeightPx * 0.45;
+  const rowThreshold = Math.max(4, lineHeightPx * 0.45);
   let pos = 0;
 
   while (pos < pText.length) {
@@ -341,8 +357,7 @@ function extractParagraphVisualSegments(
       firstCode >= 0xd800 && firstCode <= 0xdbff && pos + 1 < pText.length ? pos + 2 : pos + 1;
     range.setStart(textNode, pos);
     range.setEnd(textNode, firstCharEnd);
-    const startRects = range.getClientRects();
-    const startRect = startRects.length > 0 ? startRects[0] : null;
+    const startRect = pickLastVisibleRect(range.getClientRects());
     const rowTop = startRect ? startRect.top : paraRect.top;
 
     // Binary search for the furthest character on this same visual row
@@ -358,14 +373,7 @@ function extractParagraphVisualSegments(
 
       range.setStart(textNode, pos);
       range.setEnd(textNode, probeEnd);
-      const rects = range.getClientRects();
-      let lastNonEmptyRect: DOMRect | null = null;
-      for (let rIdx = rects.length - 1; rIdx >= 0; rIdx--) {
-        if (rects[rIdx].height > 0) {
-          lastNonEmptyRect = rects[rIdx];
-          break;
-        }
-      }
+      const lastNonEmptyRect = pickLastVisibleRect(range.getClientRects());
 
       if (!lastNonEmptyRect || Math.abs(lastNonEmptyRect.top - rowTop) <= rowThreshold) {
         lastOnRow = probeEnd - 1;

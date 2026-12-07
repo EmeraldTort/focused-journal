@@ -250,8 +250,9 @@ export const LiveEditorPreview: React.FC<LiveEditorPreviewProps> = ({ settings }
 
   const measureStyle: React.CSSProperties = {
     position: 'fixed',
-    top: '-99999px',
-    left: '-99999px',
+    top: 0,
+    left: 0,
+    zIndex: -1,
     visibility: 'hidden',
     pointerEvents: 'none',
     fontFamily: fontDef.fontFamily,
@@ -259,6 +260,8 @@ export const LiveEditorPreview: React.FC<LiveEditorPreviewProps> = ({ settings }
     fontWeight,
     lineHeight: `${geometry.lineHeightPx}px`,
     letterSpacing: `${settings.typography.letterSpacing}em`,
+    WebkitTextSizeAdjust: '100%',
+    textSizeAdjust: '100%',
     boxSizing: 'border-box',
     margin: 0,
     padding: 0,

@@ -221,6 +221,8 @@ const VisualLineRow = React.memo(function VisualLineRow({
             letterSpacing: letterSpacingCss,
             color: initialColor,
             whiteSpace: 'pre',
+            WebkitTextSizeAdjust: '100%',
+            textSizeAdjust: '100%',
             margin: 0,
             padding: 0,
           }}
@@ -429,16 +431,19 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
     useEffect(() => {
       if (typeof document === 'undefined' || !document.fonts) return;
       let active = true;
-      void document.fonts.ready.then(() => {
+      const invalidateFonts = () => {
         if (active) {
           paragraphCacheRef.current.clear();
           setFontsReadyTick((t) => t + 1);
         }
-      });
+      };
+      void document.fonts.ready.then(invalidateFonts);
+      document.fonts.addEventListener?.('loadingdone', invalidateFonts);
       return () => {
         active = false;
+        document.fonts.removeEventListener?.('loadingdone', invalidateFonts);
       };
-    }, []);
+    }, [typography.fontId, resolvedFontWeight]);
 
     const focusEditor = useCallback(() => {
       const ta = textareaRef.current;
@@ -1430,8 +1435,9 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
     const measureBaseStyle: React.CSSProperties = useMemo(
       () => ({
         position: 'fixed',
-        top: '-99999px',
-        left: '-99999px',
+        top: 0,
+        left: 0,
+        zIndex: -1,
         visibility: 'hidden',
         pointerEvents: 'none',
         fontFamily: fontDef.fontFamily,
@@ -1439,6 +1445,8 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
         fontWeight: resolvedFontWeight,
         lineHeight: `${geometry.lineHeightPx}px`,
         letterSpacing: letterSpacingCss,
+        WebkitTextSizeAdjust: '100%',
+        textSizeAdjust: '100%',
         boxSizing: 'border-box',
         margin: 0,
         padding: 0,
@@ -1451,6 +1459,8 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
         letterSpacingCss,
       ]
     );
+
+    const edgeMaskPx = Math.min(36, Math.max(10, geometry.padX - 2));
 
     const initialInkColor = useMemo(() => interpolateDepthColor(0, theme), [theme]);
     const hasSelection = measurement.visualLines.some((line) => line.selectionRects.length > 0);
@@ -1500,10 +1510,10 @@ export const CentredEditor = React.forwardRef<CentredEditorHandle, CentredEditor
             inset: 0,
             pointerEvents: 'none',
             maskImage: geometry.lockCursorToCenter
-              ? 'linear-gradient(to right, transparent 0px, black clamp(20px, 6vw, 44px), black calc(100% - clamp(20px, 6vw, 44px)), transparent 100%)'
+              ? `linear-gradient(to right, transparent 0px, black ${edgeMaskPx}px, black calc(100% - ${edgeMaskPx}px), transparent 100%)`
               : undefined,
             WebkitMaskImage: geometry.lockCursorToCenter
-              ? 'linear-gradient(to right, transparent 0px, black clamp(20px, 6vw, 44px), black calc(100% - clamp(20px, 6vw, 44px)), transparent 100%)'
+              ? `linear-gradient(to right, transparent 0px, black ${edgeMaskPx}px, black calc(100% - ${edgeMaskPx}px), transparent 100%)`
               : undefined,
           }}
         >
