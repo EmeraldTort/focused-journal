@@ -1,32 +1,31 @@
-import { Timestamp } from 'firebase/firestore';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CloudSyncStatus,
   CloudSyncUser,
   RemoteJournalDoc,
-  RemotePreferencesDoc,
+  SyncBackendKind,
+  checkSyncEndpointStatus,
   clearLocalEntryDeletion,
-  ensureCloudUserProfile,
-  fetchAllCloudEntries,
-  fetchCloudPreferences,
+  createEncryptedSyncAccount,
+  encryptAndPushVault,
   formatCloudSyncError,
+  getActiveSyncSession,
+  getCustomSyncEndpoint,
   getEntrySignature,
   getLastCloudSyncAt,
   getLocalSettingsUpdatedAt,
   getSettingsSignature,
-  isOfflineFirebaseError,
-  pushEntryToCloud,
-  pushSettingsToCloud,
+  isOfflineSyncError,
+  pullAndDecryptVault,
   readLocalTombstones,
   recordLastCloudSyncAt,
   recordLocalEntryDeletion,
   recordLocalSettingsUpdatedAt,
   remoteDocToJournalEntry,
-  signInWithGoogleAccount,
-  signOutFromGoogleAccount,
+  saveCustomSyncEndpoint,
+  signInEncryptedSyncAccount,
+  signOutEncryptedSyncAccount,
   subscribeAuthChanges,
-  subscribeToCloudEntries,
-  subscribeToCloudPreferences,
 } from '../storage/cloudSync';
 import { journalStorage } from '../storage/journalStorage';
 import { EditorSettings, JournalEntry } from '../types/journal';
@@ -62,21 +61,34 @@ export function useCloudSync({
   const [lastCloudSyncedAt, setLastCloudSyncedAt] = useState<number | null>(() =>
     getLastCloudSyncAt()
   );
+  const [syncBackendKind, setSyncBackendKind] = useState<SyncBackendKind>('checking');
+  const [customSyncEndpoint, setCustomSyncEndpoint] = useState<string>(() =>
+    getCustomSyncEndpoint()
+  );
 
   const cloudUserRef = useRef<CloudSyncUser | null>(null);
   cloudUserRef.current = cloudUser;
 
-  const knownEntryCreatedAtRef = useRef<Map<string, Timestamp>>(new Map());
+  const knownRemoteIdsRef = useRef<Set<string>>(new Set());
   const lastSyncedEntrySigRef = useRef<Map<string, string>>(new Map());
-  const knownPrefsCreatedAtRef = useRef<Timestamp | null | undefined>(undefined);
   const lastSyncedSettingsSigRef = useRef<string>('');
   const entryTimersRef = useRef<Map<string, number>>(new Map());
   const settingsTimerRef = useRef<number | null>(null);
-  const isInitialSyncCompleteRef = useRef<boolean>(false);
   const syncInFlightRef = useRef<Promise<void> | null>(null);
 
   const callbacksRef = useRef({ onEntriesSynchronized, onSettingsSynchronized });
   callbacksRef.current = { onEntriesSynchronized, onSettingsSynchronized };
+
+  const refreshSyncBackendStatus = useCallback(async () => {
+    setSyncBackendKind('checking');
+    const res = await checkSyncEndpointStatus();
+    setSyncBackendKind(res.backend);
+    return res;
+  }, []);
+
+  useEffect(() => {
+    void refreshSyncBackendStatus();
+  }, [refreshSyncBackendStatus]);
 
   const clearCloudTimers = useCallback(() => {
     for (const timer of entryTimersRef.current.values()) {
@@ -98,7 +110,7 @@ export function useCloudSync({
   }, []);
 
   const handleSyncFailure = useCallback((err: unknown) => {
-    if (isOfflineFirebaseError(err)) {
+    if (isOfflineSyncError(err)) {
       setCloudSyncStatus('offline');
       setCloudSyncError(formatCloudSyncError(err));
     } else {
@@ -107,253 +119,293 @@ export function useCloudSync({
     }
   }, []);
 
-  const runFullCloudSync = useCallback(
-    async (targetUser?: CloudSyncUser | null) => {
-      const user = targetUser ?? cloudUserRef.current;
-      if (!user) return;
-      if (syncInFlightRef.current) {
-        return syncInFlightRef.current;
+  const applyRemoteSnapshotLocally = useCallback(
+    async (
+      remoteDocs: RemoteJournalDoc[],
+      options: { updateSignatures: boolean }
+    ) => {
+      for (const doc of remoteDocs) {
+        knownRemoteIdsRef.current.add(doc.id);
       }
 
-      const task = (async () => {
-        setCloudSyncStatus('syncing');
-        setCloudSyncError(null);
+      const currentLocalMap = new Map(entriesRef.current.map((e) => [e.id, e]));
+      let changed = false;
+      let nextActive: JournalEntry | null = null;
 
-        try {
-          await ensureCloudUserProfile(user);
-
-          const [cloudEntriesRes, remotePrefs] = await Promise.all([
-            fetchAllCloudEntries(user.uid),
-            fetchCloudPreferences(user.uid),
-          ]);
-
-          if (cloudUserRef.current?.uid !== user.uid) return;
-
-          // Update createdAt cache from authoritative server response
-          knownEntryCreatedAtRef.current = new Map(cloudEntriesRes.createdAtMap);
-
-          const remoteMap = new Map<string, RemoteJournalDoc>();
-          for (const doc of cloudEntriesRes.entries) {
-            remoteMap.set(doc.id, doc);
-          }
-
-          const localPersisted = await journalStorage.getAllEntries();
-          const localMap = new Map<string, JournalEntry>();
-          for (const entry of localPersisted) {
-            localMap.set(entry.id, entry);
-          }
-          const currentActive = activeEntryRef.current;
-          if (isCountableEntryRecord(currentActive)) {
-            const existing = localMap.get(currentActive.id);
-            if (!existing || currentActive.updatedAt >= existing.updatedAt) {
-              localMap.set(currentActive.id, currentActive);
+      for (const remote of remoteDocs) {
+        const local = currentLocalMap.get(remote.id);
+        if (remote.deleted) {
+          if (local && local.updatedAt <= remote.clientUpdatedAt) {
+            await journalStorage.deleteEntry(remote.id);
+            currentLocalMap.delete(remote.id);
+            clearLocalEntryDeletion(remote.id);
+            if (options.updateSignatures) {
+              lastSyncedEntrySigRef.current.set(
+                remote.id,
+                getEntrySignature(remoteDocToJournalEntry(remote), true)
+              );
+            }
+            changed = true;
+            if (activeEntryRef.current.id === remote.id) {
+              const remaining = Array.from(currentLocalMap.values()).sort(
+                (a, b) => b.updatedAt - a.updatedAt
+              );
+              nextActive = remaining[0] ?? createFreshEntry('daily');
             }
           }
+          continue;
+        }
 
-          const tombstones = readLocalTombstones();
-          const allIds = new Set<string>([
-            ...localMap.keys(),
-            ...remoteMap.keys(),
-            ...Object.keys(tombstones),
-          ]);
+        const incoming = remoteDocToJournalEntry(remote);
+        const incomingSig = getEntrySignature(incoming, false);
+        if (!local || incoming.updatedAt > local.updatedAt) {
+          if (options.updateSignatures) {
+            lastSyncedEntrySigRef.current.set(incoming.id, incomingSig);
+          }
+          await journalStorage.saveEntry(incoming);
+          currentLocalMap.set(incoming.id, incoming);
+          changed = true;
 
-          const toSaveLocal: JournalEntry[] = [];
-          const toDeleteLocal: string[] = [];
-          const toUpload: Array<{ entry: JournalEntry; deleted: boolean }> = [];
+          if (
+            activeEntryRef.current.id === incoming.id &&
+            incoming.updatedAt > activeEntryRef.current.updatedAt &&
+            Date.now() - lastTypeAtRef.current > 1500
+          ) {
+            nextActive = incoming;
+          }
+        } else if (options.updateSignatures && incoming.updatedAt === local.updatedAt) {
+          lastSyncedEntrySigRef.current.set(incoming.id, incomingSig);
+        }
+      }
 
-          for (const id of allIds) {
-            const local = localMap.get(id);
-            const remote = remoteMap.get(id);
-            const localTombstoneAt = tombstones[id] ?? 0;
+      if (changed) {
+        const sorted = Array.from(currentLocalMap.values()).sort(
+          (a, b) => b.updatedAt - a.updatedAt
+        );
+        callbacksRef.current.onEntriesSynchronized(sorted, nextActive);
+      }
+    },
+    [activeEntryRef, entriesRef, lastTypeAtRef]
+  );
 
-            if (remote?.deleted) {
-              if (local && local.updatedAt > remote.clientUpdatedAt) {
-                clearLocalEntryDeletion(id);
-                toUpload.push({ entry: local, deleted: false });
-              } else {
-                if (local) toDeleteLocal.push(id);
-                clearLocalEntryDeletion(id);
-                lastSyncedEntrySigRef.current.set(
-                  id,
-                  getEntrySignature(remoteDocToJournalEntry(remote), true)
-                );
-              }
-              continue;
+  const runFullCloudSync = useCallback(async () => {
+    const session = getActiveSyncSession();
+    if (!session) return;
+    if (syncInFlightRef.current) {
+      return syncInFlightRef.current;
+    }
+
+    const task = (async () => {
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+
+      try {
+        const pulled = await pullAndDecryptVault(session);
+        if (getActiveSyncSession()?.user.uid !== session.user.uid) return;
+
+        knownRemoteIdsRef.current = new Set(pulled.entries.map((d) => d.id));
+        const remoteMap = new Map<string, RemoteJournalDoc>();
+        for (const doc of pulled.entries) {
+          remoteMap.set(doc.id, doc);
+        }
+
+        const localPersisted = await journalStorage.getAllEntries();
+        const localMap = new Map<string, JournalEntry>();
+        for (const entry of localPersisted) {
+          localMap.set(entry.id, entry);
+        }
+        const currentActive = activeEntryRef.current;
+        if (isCountableEntryRecord(currentActive)) {
+          const existing = localMap.get(currentActive.id);
+          if (!existing || currentActive.updatedAt >= existing.updatedAt) {
+            localMap.set(currentActive.id, currentActive);
+          }
+        }
+
+        const tombstones = readLocalTombstones();
+        const allIds = new Set<string>([
+          ...localMap.keys(),
+          ...remoteMap.keys(),
+          ...Object.keys(tombstones),
+        ]);
+
+        const toSaveLocal: JournalEntry[] = [];
+        const toDeleteLocal: string[] = [];
+        const toUpload: Array<{ entry: JournalEntry; deleted: boolean }> = [];
+
+        for (const id of allIds) {
+          const local = localMap.get(id);
+          const remote = remoteMap.get(id);
+          const localTombstoneAt = tombstones[id] ?? 0;
+
+          if (remote?.deleted) {
+            if (local && local.updatedAt > remote.clientUpdatedAt) {
+              clearLocalEntryDeletion(id);
+              toUpload.push({ entry: local, deleted: false });
+            } else {
+              if (local) toDeleteLocal.push(id);
+              clearLocalEntryDeletion(id);
+              lastSyncedEntrySigRef.current.set(
+                id,
+                getEntrySignature(remoteDocToJournalEntry(remote), true)
+              );
             }
+            continue;
+          }
 
-            if (localTombstoneAt > 0) {
-              if (remote && remote.clientUpdatedAt > localTombstoneAt) {
-                const restored = remoteDocToJournalEntry(remote);
-                clearLocalEntryDeletion(id);
-                toSaveLocal.push(restored);
-                lastSyncedEntrySigRef.current.set(id, getEntrySignature(restored, false));
-              } else if (remote) {
-                const tombstoneEntry: JournalEntry = {
-                  ...remoteDocToJournalEntry(remote),
-                  content: '',
-                  wordCount: 0,
-                  characterCount: 0,
-                  updatedAt: localTombstoneAt,
-                };
-                delete tombstoneEntry.title;
-                toUpload.push({ entry: tombstoneEntry, deleted: true });
-              } else {
-                clearLocalEntryDeletion(id);
-              }
-              continue;
-            }
-
-            if (remote && local) {
-              if (remote.clientUpdatedAt > local.updatedAt) {
-                const incoming = remoteDocToJournalEntry(remote);
-                toSaveLocal.push(incoming);
-                lastSyncedEntrySigRef.current.set(id, getEntrySignature(incoming, false));
-              } else if (local.updatedAt > remote.clientUpdatedAt) {
-                toUpload.push({ entry: local, deleted: false });
-              } else {
-                lastSyncedEntrySigRef.current.set(id, getEntrySignature(local, false));
-              }
+          if (localTombstoneAt > 0) {
+            if (remote && remote.clientUpdatedAt > localTombstoneAt) {
+              const restored = remoteDocToJournalEntry(remote);
+              clearLocalEntryDeletion(id);
+              toSaveLocal.push(restored);
+              lastSyncedEntrySigRef.current.set(id, getEntrySignature(restored, false));
             } else if (remote) {
+              const tombstoneEntry: JournalEntry = {
+                ...remoteDocToJournalEntry(remote),
+                content: '',
+                wordCount: 0,
+                characterCount: 0,
+                updatedAt: localTombstoneAt,
+              };
+              delete tombstoneEntry.title;
+              toUpload.push({ entry: tombstoneEntry, deleted: true });
+            } else {
+              clearLocalEntryDeletion(id);
+            }
+            continue;
+          }
+
+          if (remote && local) {
+            if (remote.clientUpdatedAt > local.updatedAt) {
               const incoming = remoteDocToJournalEntry(remote);
               toSaveLocal.push(incoming);
               lastSyncedEntrySigRef.current.set(id, getEntrySignature(incoming, false));
-            } else if (local && isCountableEntryRecord(local)) {
+            } else if (local.updatedAt > remote.clientUpdatedAt) {
               toUpload.push({ entry: local, deleted: false });
+            } else {
+              lastSyncedEntrySigRef.current.set(id, getEntrySignature(local, false));
+            }
+          } else if (remote) {
+            const incoming = remoteDocToJournalEntry(remote);
+            toSaveLocal.push(incoming);
+            lastSyncedEntrySigRef.current.set(id, getEntrySignature(incoming, false));
+          } else if (local && isCountableEntryRecord(local)) {
+            toUpload.push({ entry: local, deleted: false });
+          }
+        }
+
+        for (const id of toDeleteLocal) {
+          await journalStorage.deleteEntry(id);
+        }
+        for (const item of toSaveLocal) {
+          await journalStorage.saveEntry(item);
+        }
+
+        if (toDeleteLocal.length > 0 || toSaveLocal.length > 0) {
+          const refreshed = await journalStorage.getAllEntries();
+          let nextActive: JournalEntry | null = null;
+          const activeId = activeEntryRef.current.id;
+          if (toDeleteLocal.includes(activeId)) {
+            nextActive = refreshed[0] ?? createFreshEntry('daily');
+          } else {
+            const savedMatch = toSaveLocal.find((e) => e.id === activeId);
+            if (
+              savedMatch &&
+              savedMatch.updatedAt > activeEntryRef.current.updatedAt &&
+              Date.now() - lastTypeAtRef.current > 1500
+            ) {
+              nextActive = savedMatch;
             }
           }
+          callbacksRef.current.onEntriesSynchronized(refreshed, nextActive);
+        }
 
-          // Apply local IndexedDB updates
-          for (const id of toDeleteLocal) {
-            await journalStorage.deleteEntry(id);
-          }
-          for (const item of toSaveLocal) {
-            await journalStorage.saveEntry(item);
-          }
+        const remotePrefs = pulled.preferences;
+        const localSettingsUpdatedAt = getLocalSettingsUpdatedAt();
+        const currentLocalSettings = settingsRef.current;
 
-          if (toDeleteLocal.length > 0 || toSaveLocal.length > 0) {
-            const refreshed = await journalStorage.getAllEntries();
-            let nextActive: JournalEntry | null = null;
-            const activeId = activeEntryRef.current.id;
-            if (toDeleteLocal.includes(activeId)) {
-              nextActive = refreshed[0] ?? createFreshEntry('daily');
-            } else {
-              const savedMatch = toSaveLocal.find((e) => e.id === activeId);
-              if (
-                savedMatch &&
-                savedMatch.updatedAt > activeEntryRef.current.updatedAt &&
-                Date.now() - lastTypeAtRef.current > 1500
-              ) {
-                nextActive = savedMatch;
+        let settingsUpload: { settings: EditorSettings; clientUpdatedAt: number } | undefined;
+        let nextSyncedSettingsSig = lastSyncedSettingsSigRef.current;
+
+        if (!remotePrefs) {
+          const writeAt = localSettingsUpdatedAt || Date.now();
+          settingsUpload = { settings: currentLocalSettings, clientUpdatedAt: writeAt };
+          recordLocalSettingsUpdatedAt(writeAt);
+          nextSyncedSettingsSig = getSettingsSignature(currentLocalSettings);
+        } else if (remotePrefs.clientUpdatedAt > localSettingsUpdatedAt) {
+          lastSyncedSettingsSigRef.current = getSettingsSignature(remotePrefs.settings);
+          nextSyncedSettingsSig = lastSyncedSettingsSigRef.current;
+          recordLocalSettingsUpdatedAt(remotePrefs.clientUpdatedAt);
+          await journalStorage.saveSettings(remotePrefs.settings).catch(() => undefined);
+          callbacksRef.current.onSettingsSynchronized(remotePrefs.settings);
+        } else if (
+          localSettingsUpdatedAt > remotePrefs.clientUpdatedAt &&
+          getSettingsSignature(currentLocalSettings) !== getSettingsSignature(remotePrefs.settings)
+        ) {
+          settingsUpload = {
+            settings: currentLocalSettings,
+            clientUpdatedAt: localSettingsUpdatedAt,
+          };
+          nextSyncedSettingsSig = getSettingsSignature(currentLocalSettings);
+        } else {
+          nextSyncedSettingsSig = getSettingsSignature(remotePrefs.settings);
+          lastSyncedSettingsSigRef.current = nextSyncedSettingsSig;
+        }
+
+        if (toUpload.length > 0 || settingsUpload) {
+          if (getActiveSyncSession()?.user.uid !== session.user.uid) return;
+          // Batch push in chunks of up to 250 entries
+          const batchSize = 250;
+          const totalBatches = Math.max(1, Math.ceil(toUpload.length / batchSize));
+          for (let i = 0; i < totalBatches; i++) {
+            const chunk = toUpload.slice(i * batchSize, (i + 1) * batchSize);
+            await encryptAndPushVault(session, {
+              entries: chunk,
+              settingsUpdate: i === 0 ? settingsUpload : undefined,
+            });
+            for (const item of chunk) {
+              knownRemoteIdsRef.current.add(item.entry.id);
+              lastSyncedEntrySigRef.current.set(
+                item.entry.id,
+                getEntrySignature(item.entry, item.deleted)
+              );
+              if (item.deleted) {
+                clearLocalEntryDeletion(item.entry.id);
               }
             }
-            callbacksRef.current.onEntriesSynchronized(refreshed, nextActive);
           }
-
-          // Upload newer local entries and tombstones
-          for (const item of toUpload) {
-            if (cloudUserRef.current?.uid !== user.uid) return;
-            const createdAtTs = await pushEntryToCloud(user.uid, item.entry, {
-              deleted: item.deleted,
-              knownCreatedAt: knownEntryCreatedAtRef.current.get(item.entry.id),
-            });
-            if (createdAtTs) {
-              knownEntryCreatedAtRef.current.set(item.entry.id, createdAtTs);
-            }
-            lastSyncedEntrySigRef.current.set(
-              item.entry.id,
-              getEntrySignature(item.entry, item.deleted)
-            );
-            if (item.deleted) {
-              clearLocalEntryDeletion(item.entry.id);
-            }
+          if (settingsUpload) {
+            lastSyncedSettingsSigRef.current = nextSyncedSettingsSig;
           }
-
-          // Sync settings
-          if (remotePrefs?.createdAt) {
-            knownPrefsCreatedAtRef.current = remotePrefs.createdAt;
-          } else {
-            knownPrefsCreatedAtRef.current = remotePrefs ? null : undefined;
-          }
-
-          const localSettingsUpdatedAt = getLocalSettingsUpdatedAt();
-          const currentLocalSettings = settingsRef.current;
-
-          if (!remotePrefs) {
-            const writeAt = localSettingsUpdatedAt || Date.now();
-            const createdAtTs = await pushSettingsToCloud(
-              user.uid,
-              currentLocalSettings,
-              writeAt,
-              undefined
-            );
-            if (createdAtTs) knownPrefsCreatedAtRef.current = createdAtTs;
-            recordLocalSettingsUpdatedAt(writeAt);
-            lastSyncedSettingsSigRef.current = getSettingsSignature(currentLocalSettings);
-          } else if (remotePrefs.clientUpdatedAt > localSettingsUpdatedAt) {
-            lastSyncedSettingsSigRef.current = getSettingsSignature(remotePrefs.settings);
-            recordLocalSettingsUpdatedAt(remotePrefs.clientUpdatedAt);
-            await journalStorage.saveSettings(remotePrefs.settings).catch(() => undefined);
-            callbacksRef.current.onSettingsSynchronized(remotePrefs.settings);
-          } else if (
-            localSettingsUpdatedAt > remotePrefs.clientUpdatedAt &&
-            getSettingsSignature(currentLocalSettings) !==
-              getSettingsSignature(remotePrefs.settings)
-          ) {
-            const createdAtTs = await pushSettingsToCloud(
-              user.uid,
-              currentLocalSettings,
-              localSettingsUpdatedAt,
-              knownPrefsCreatedAtRef.current
-            );
-            if (createdAtTs) knownPrefsCreatedAtRef.current = createdAtTs;
-            lastSyncedSettingsSigRef.current = getSettingsSignature(currentLocalSettings);
-          } else {
-            lastSyncedSettingsSigRef.current = getSettingsSignature(remotePrefs.settings);
-          }
-
-          isInitialSyncCompleteRef.current = true;
-          markSyncedSuccess();
-        } catch (err) {
-          handleSyncFailure(err);
-          throw err;
-        } finally {
-          syncInFlightRef.current = null;
         }
-      })();
 
-      syncInFlightRef.current = task;
-      return task;
-    },
-    [
-      activeEntryRef,
-      handleSyncFailure,
-      lastTypeAtRef,
-      markSyncedSuccess,
-      settingsRef,
-    ]
-  );
+        markSyncedSuccess();
+      } catch (err) {
+        handleSyncFailure(err);
+        throw err;
+      } finally {
+        syncInFlightRef.current = null;
+      }
+    })();
 
-  // Subscribe to auth state changes & real-time Firestore listeners
+    syncInFlightRef.current = task;
+    return task;
+  }, [
+    activeEntryRef,
+    handleSyncFailure,
+    lastTypeAtRef,
+    markSyncedSuccess,
+    settingsRef,
+  ]);
+
+  // Subscribe to session unlocks/sign-outs & run periodic background pull while unlocked
   useEffect(() => {
-    let unsubEntries: (() => void) | null = null;
-    let unsubPrefs: (() => void) | null = null;
-
-    const cleanupListeners = () => {
-      unsubEntries?.();
-      unsubEntries = null;
-      unsubPrefs?.();
-      unsubPrefs = null;
-    };
-
     const unsubAuth = subscribeAuthChanges((user) => {
-      cleanupListeners();
       clearCloudTimers();
-      isInitialSyncCompleteRef.current = false;
 
       if (!user) {
-        knownEntryCreatedAtRef.current.clear();
+        knownRemoteIdsRef.current.clear();
         lastSyncedEntrySigRef.current.clear();
-        knownPrefsCreatedAtRef.current = undefined;
         lastSyncedSettingsSigRef.current = '';
         setCloudUser(null);
         setCloudSyncStatus('signed-out');
@@ -362,129 +414,80 @@ export function useCloudSync({
       }
 
       setCloudUser(user);
-      void runFullCloudSync(user).catch(() => {
-        // Error state already captured in runFullCloudSync
+      void runFullCloudSync().catch(() => {
+        // Error captured in runFullCloudSync
       });
-
-      unsubEntries = subscribeToCloudEntries(
-        user.uid,
-        (remoteDocs, createdAtMap) => {
-          if (!isInitialSyncCompleteRef.current || syncInFlightRef.current) return;
-          for (const [id, ts] of createdAtMap.entries()) {
-            knownEntryCreatedAtRef.current.set(id, ts);
-          }
-
-          void (async () => {
-            const currentLocalMap = new Map(entriesRef.current.map((e) => [e.id, e]));
-            let changed = false;
-            let nextActive: JournalEntry | null = null;
-
-            for (const remote of remoteDocs) {
-              const local = currentLocalMap.get(remote.id);
-              if (remote.deleted) {
-                if (local && local.updatedAt <= remote.clientUpdatedAt) {
-                  await journalStorage.deleteEntry(remote.id);
-                  currentLocalMap.delete(remote.id);
-                  clearLocalEntryDeletion(remote.id);
-                  lastSyncedEntrySigRef.current.set(
-                    remote.id,
-                    getEntrySignature(remoteDocToJournalEntry(remote), true)
-                  );
-                  changed = true;
-                  if (activeEntryRef.current.id === remote.id) {
-                    const remaining = Array.from(currentLocalMap.values()).sort(
-                      (a, b) => b.updatedAt - a.updatedAt
-                    );
-                    nextActive = remaining[0] ?? createFreshEntry('daily');
-                  }
-                }
-                continue;
-              }
-
-              const incoming = remoteDocToJournalEntry(remote);
-              const incomingSig = getEntrySignature(incoming, false);
-              if (lastSyncedEntrySigRef.current.get(incoming.id) === incomingSig) {
-                continue;
-              }
-              if (!local || incoming.updatedAt > local.updatedAt) {
-                lastSyncedEntrySigRef.current.set(incoming.id, incomingSig);
-                await journalStorage.saveEntry(incoming);
-                currentLocalMap.set(incoming.id, incoming);
-                changed = true;
-
-                if (
-                  activeEntryRef.current.id === incoming.id &&
-                  incoming.updatedAt > activeEntryRef.current.updatedAt &&
-                  Date.now() - lastTypeAtRef.current > 1500
-                ) {
-                  nextActive = incoming;
-                }
-              }
-            }
-
-            if (changed) {
-              const sorted = Array.from(currentLocalMap.values()).sort(
-                (a, b) => b.updatedAt - a.updatedAt
-              );
-              callbacksRef.current.onEntriesSynchronized(sorted, nextActive);
-              markSyncedSuccess();
-            }
-          })();
-        },
-        handleSyncFailure
-      );
-
-      unsubPrefs = subscribeToCloudPreferences(
-        user.uid,
-        (remotePrefs: RemotePreferencesDoc) => {
-          if (!isInitialSyncCompleteRef.current || syncInFlightRef.current) return;
-          if (remotePrefs.createdAt) {
-            knownPrefsCreatedAtRef.current = remotePrefs.createdAt;
-          }
-          const localAt = getLocalSettingsUpdatedAt();
-          if (remotePrefs.clientUpdatedAt > localAt) {
-            const sig = getSettingsSignature(remotePrefs.settings);
-            if (sig !== lastSyncedSettingsSigRef.current) {
-              lastSyncedSettingsSigRef.current = sig;
-              recordLocalSettingsUpdatedAt(remotePrefs.clientUpdatedAt);
-              void journalStorage.saveSettings(remotePrefs.settings).catch(() => undefined);
-              callbacksRef.current.onSettingsSynchronized(remotePrefs.settings);
-              markSyncedSuccess();
-            }
-          }
-        },
-        handleSyncFailure
-      );
     });
 
+    const triggerBackgroundRefresh = () => {
+      const session = getActiveSyncSession();
+      if (!session || syncInFlightRef.current) return;
+      if (Date.now() - lastTypeAtRef.current < 2500) return;
+      if (entryTimersRef.current.size > 0 || settingsTimerRef.current !== null) return;
+
+      void pullAndDecryptVault(session)
+        .then(async (pulled) => {
+          if (getActiveSyncSession()?.user.uid !== session.user.uid) return;
+          await applyRemoteSnapshotLocally(pulled.entries, { updateSignatures: true });
+          if (pulled.preferences) {
+            const localAt = getLocalSettingsUpdatedAt();
+            if (pulled.preferences.clientUpdatedAt > localAt) {
+              const sig = getSettingsSignature(pulled.preferences.settings);
+              if (sig !== lastSyncedSettingsSigRef.current) {
+                lastSyncedSettingsSigRef.current = sig;
+                recordLocalSettingsUpdatedAt(pulled.preferences.clientUpdatedAt);
+                await journalStorage.saveSettings(pulled.preferences.settings).catch(() => undefined);
+                callbacksRef.current.onSettingsSynchronized(pulled.preferences.settings);
+              }
+            }
+          }
+          markSyncedSuccess();
+        })
+        .catch(() => {
+          // Non-disruptive background check
+        });
+    };
+
     const handleOnline = () => {
-      if (cloudUserRef.current) {
-        void runFullCloudSync(cloudUserRef.current).catch(() => undefined);
+      if (getActiveSyncSession()) {
+        void runFullCloudSync().catch(() => undefined);
+      }
+      void refreshSyncBackendStatus();
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        triggerBackgroundRefresh();
       }
     };
+
+    const pollTimer = window.setInterval(triggerBackgroundRefresh, 45_000);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', triggerBackgroundRefresh);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
+      window.clearInterval(pollTimer);
       window.removeEventListener('online', handleOnline);
-      cleanupListeners();
+      window.removeEventListener('focus', triggerBackgroundRefresh);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       clearCloudTimers();
       unsubAuth();
     };
   }, [
-    activeEntryRef,
+    applyRemoteSnapshotLocally,
     clearCloudTimers,
-    entriesRef,
-    handleSyncFailure,
     lastTypeAtRef,
     markSyncedSuccess,
+    refreshSyncBackendStatus,
     runFullCloudSync,
   ]);
 
   const scheduleEntryCloudPush = useCallback(
     (entry: JournalEntry) => {
-      const user = cloudUserRef.current;
-      if (!user) return;
-      if (!isCountableEntryRecord(entry) && !knownEntryCreatedAtRef.current.has(entry.id)) {
+      const session = getActiveSyncSession();
+      if (!session) return;
+      if (!isCountableEntryRecord(entry) && !knownRemoteIdsRef.current.has(entry.id)) {
         return;
       }
 
@@ -500,18 +503,15 @@ export function useCloudSync({
 
       const timerId = window.setTimeout(() => {
         entryTimersRef.current.delete(entry.id);
-        const activeUser = cloudUserRef.current;
-        if (!activeUser || activeUser.uid !== user.uid) return;
+        const currentSession = getActiveSyncSession();
+        if (!currentSession || currentSession.user.uid !== session.user.uid) return;
 
         setCloudSyncStatus('syncing');
-        void pushEntryToCloud(activeUser.uid, entry, {
-          deleted: false,
-          knownCreatedAt: knownEntryCreatedAtRef.current.get(entry.id),
+        void encryptAndPushVault(currentSession, {
+          entries: [{ entry, deleted: false }],
         })
-          .then((createdAtTs) => {
-            if (createdAtTs) {
-              knownEntryCreatedAtRef.current.set(entry.id, createdAtTs);
-            }
+          .then(() => {
+            knownRemoteIdsRef.current.add(entry.id);
             lastSyncedEntrySigRef.current.set(entry.id, sig);
             clearLocalEntryDeletion(entry.id);
             markSyncedSuccess();
@@ -534,8 +534,8 @@ export function useCloudSync({
         entryTimersRef.current.delete(id);
       }
 
-      const user = cloudUserRef.current;
-      if (!user) return;
+      const session = getActiveSyncSession();
+      if (!session) return;
 
       const base = entryBeforeDelete ?? createFreshEntry('daily');
       const tombstone: JournalEntry = {
@@ -549,14 +549,11 @@ export function useCloudSync({
       delete tombstone.title;
 
       setCloudSyncStatus('syncing');
-      void pushEntryToCloud(user.uid, tombstone, {
-        deleted: true,
-        knownCreatedAt: knownEntryCreatedAtRef.current.get(id),
+      void encryptAndPushVault(session, {
+        entries: [{ entry: tombstone, deleted: true }],
       })
-        .then((createdAtTs) => {
-          if (createdAtTs) {
-            knownEntryCreatedAtRef.current.set(id, createdAtTs);
-          }
+        .then(() => {
+          knownRemoteIdsRef.current.add(id);
           lastSyncedEntrySigRef.current.set(id, getEntrySignature(tombstone, true));
           clearLocalEntryDeletion(id);
           markSyncedSuccess();
@@ -570,8 +567,8 @@ export function useCloudSync({
     (nextSettings: EditorSettings, updatedAt: number) => {
       recordLocalSettingsUpdatedAt(updatedAt);
 
-      const user = cloudUserRef.current;
-      if (!user) return;
+      const session = getActiveSyncSession();
+      if (!session) return;
 
       const sig = getSettingsSignature(nextSettings);
       if (sig === lastSyncedSettingsSigRef.current) return;
@@ -582,20 +579,14 @@ export function useCloudSync({
 
       settingsTimerRef.current = window.setTimeout(() => {
         settingsTimerRef.current = null;
-        const activeUser = cloudUserRef.current;
-        if (!activeUser || activeUser.uid !== user.uid) return;
+        const currentSession = getActiveSyncSession();
+        if (!currentSession || currentSession.user.uid !== session.user.uid) return;
 
         setCloudSyncStatus('syncing');
-        void pushSettingsToCloud(
-          activeUser.uid,
-          nextSettings,
-          updatedAt,
-          knownPrefsCreatedAtRef.current
-        )
-          .then((createdAtTs) => {
-            if (createdAtTs) {
-              knownPrefsCreatedAtRef.current = createdAtTs;
-            }
+        void encryptAndPushVault(currentSession, {
+          settingsUpdate: { settings: nextSettings, clientUpdatedAt: updatedAt },
+        })
+          .then(() => {
             lastSyncedSettingsSigRef.current = sig;
             markSyncedSuccess();
           })
@@ -605,10 +596,10 @@ export function useCloudSync({
     [handleSyncFailure, markSyncedSuccess]
   );
 
-  const signInGoogle = useCallback(async () => {
+  const createSyncAccount = useCallback(async (handle: string, passphrase: string) => {
     setCloudSyncError(null);
     try {
-      await signInWithGoogleAccount();
+      await createEncryptedSyncAccount(handle, passphrase);
     } catch (err) {
       const message = formatCloudSyncError(err);
       setCloudSyncError(message);
@@ -616,23 +607,48 @@ export function useCloudSync({
     }
   }, []);
 
-  const signOutGoogle = useCallback(async () => {
+  const signInSyncAccount = useCallback(async (handle: string, passphrase: string) => {
+    setCloudSyncError(null);
+    try {
+      await signInEncryptedSyncAccount(handle, passphrase);
+    } catch (err) {
+      const message = formatCloudSyncError(err);
+      setCloudSyncError(message);
+      throw new Error(message);
+    }
+  }, []);
+
+  const signOutSyncAccount = useCallback(async () => {
     clearCloudTimers();
-    await signOutFromGoogleAccount();
+    await signOutEncryptedSyncAccount();
   }, [clearCloudTimers]);
 
   const syncNow = useCallback(async () => {
-    await runFullCloudSync(cloudUserRef.current);
+    await runFullCloudSync();
   }, [runFullCloudSync]);
+
+  const updateCustomSyncEndpoint = useCallback(
+    async (rawUrl: string) => {
+      const normalized = saveCustomSyncEndpoint(rawUrl);
+      setCustomSyncEndpoint(normalized);
+      return refreshSyncBackendStatus();
+    },
+    [refreshSyncBackendStatus]
+  );
 
   return {
     cloudUser,
     cloudSyncStatus,
     cloudSyncError,
     lastCloudSyncedAt,
-    signInGoogle,
-    signOutGoogle,
+    syncBackendKind,
+    customSyncEndpoint,
+    createSyncAccount,
+    signInSyncAccount,
+    signOutSyncAccount,
     syncNow,
+    updateCustomSyncEndpoint,
+    refreshSyncBackendStatus,
     scheduleEntryCloudPush,
     pushEntryDeletionToCloud,
     scheduleSettingsCloudPush,

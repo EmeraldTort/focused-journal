@@ -9,7 +9,11 @@ import {
   JournalEntry,
   LocalBackupSnapshot,
 } from '../../types/journal';
-import { CloudSyncStatus, CloudSyncUser } from '../../storage/cloudSync';
+import {
+  CloudSyncStatus,
+  CloudSyncUser,
+  SyncBackendKind,
+} from '../../storage/cloudSync';
 import { ExportFormat } from '../../utils/journalExport';
 import { MeridianMark } from '../MeridianMark';
 import { AccountSyncPanel } from './AccountSyncPanel';
@@ -46,9 +50,15 @@ interface SettingsModalProps {
   cloudSyncStatus: CloudSyncStatus;
   cloudSyncError: string | null;
   lastCloudSyncedAt: number | null;
-  onSignInGoogle: () => Promise<void>;
-  onSignOutGoogle: () => Promise<void>;
+  syncBackendKind: SyncBackendKind;
+  customSyncEndpoint: string;
+  onCreateSyncAccount: (handle: string, passphrase: string) => Promise<void>;
+  onSignInSyncAccount: (handle: string, passphrase: string) => Promise<void>;
+  onSignOutSyncAccount: () => Promise<void>;
   onSyncNow: () => Promise<void>;
+  onSaveCustomSyncEndpoint: (
+    url: string
+  ) => Promise<{ backend: SyncBackendKind; error?: string }>;
   onClose: () => void;
 }
 
@@ -71,9 +81,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   cloudSyncStatus,
   cloudSyncError,
   lastCloudSyncedAt,
-  onSignInGoogle,
-  onSignOutGoogle,
+  syncBackendKind,
+  customSyncEndpoint,
+  onCreateSyncAccount,
+  onSignInSyncAccount,
+  onSignOutSyncAccount,
   onSyncNow,
+  onSaveCustomSyncEndpoint,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
@@ -279,9 +293,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               lastSyncedAt={lastCloudSyncedAt}
               entryCount={entries.filter((e) => e.content.length > 0 || Boolean(e.title?.trim())).length}
               cursorColor={settings.cursorColor}
-              onSignInGoogle={onSignInGoogle}
-              onSignOutGoogle={onSignOutGoogle}
+              syncBackendKind={syncBackendKind}
+              customSyncEndpoint={customSyncEndpoint}
+              onCreateAccount={onCreateSyncAccount}
+              onSignIn={onSignInSyncAccount}
+              onSignOut={onSignOutSyncAccount}
               onSyncNow={onSyncNow}
+              onSaveCustomEndpoint={onSaveCustomSyncEndpoint}
             />
           )}
         </div>

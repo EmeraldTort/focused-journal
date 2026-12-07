@@ -35,7 +35,7 @@ const GUIDE_POINTS: Array<{
   {
     title: 'Stored locally & optionally synced',
     detail:
-      'Everything saves automatically in this browser. Optionally sign in with Google in Settings to sync across devices, or export JSON, Markdown, text, and HTML anytime.',
+      'Everything saves automatically in this browser. Optionally connect encrypted vault sync in Settings to sync across devices, or export JSON, Markdown, text, and HTML anytime.',
   },
 ];
 

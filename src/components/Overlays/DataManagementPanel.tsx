@@ -257,7 +257,7 @@ export const DataManagementPanel: React.FC<DataManagementPanelProps> = ({
         <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
           {cloudUser ? (
             <>
-              Entries are stored locally in this browser and synced with your Google account ({cloudUser.email || cloudUser.displayName}).{' '}
+              Entries are stored locally in this browser and synced with your encrypted vault ({cloudUser.email || cloudUser.displayName}).{' '}
               {onOpenAccountSync && (
                 <button
                   type="button"
@@ -280,7 +280,7 @@ export const DataManagementPanel: React.FC<DataManagementPanelProps> = ({
                     className="underline underline-offset-4"
                     style={{ color: 'var(--text-secondary)' }}
                   >
-                    Sign in with Google
+                    Connect encrypted cloud sync
                   </button>{' '}
                   to sync entries and settings across devices, or export a JSON backup regularly.
                 </>

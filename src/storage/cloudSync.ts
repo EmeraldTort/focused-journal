@@ -1,39 +1,18 @@
-import {
-  User,
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-} from 'firebase/auth';
-import {
-  DocumentReference,
-  Timestamp,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  startAfter,
-} from 'firebase/firestore';
-import {
-  OperationType,
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-} from '../firebase';
 import { EditorSettings, JournalEntry } from '../types/journal';
 import { normalizeEditorSettings } from '../utils/editorAppearance';
 import { normalizeJournalEntry } from '../utils/entryDisplay';
+import {
+  EncryptedVaultRecord,
+  decryptSyncRecord,
+  deriveVaultCredentials,
+  encryptSyncRecord,
+} from './vaultCrypto';
 
 const TOMBSTONES_STORAGE_KEY = 'meridian_deleted_tombstones_v1';
 const SETTINGS_UPDATED_AT_KEY = 'meridian_settings_updated_at_v1';
 const LAST_CLOUD_SYNC_AT_KEY = 'meridian_last_cloud_sync_at_v1';
-const QUERY_PAGE_SIZE = 500;
+const LAST_SYNC_HANDLE_KEY = 'meridian_last_sync_handle_v1';
+const CUSTOM_ENDPOINT_KEY = 'meridian_sync_endpoint_v1';
 
 export type CloudSyncStatus =
   | 'signed-out'
@@ -42,16 +21,21 @@ export type CloudSyncStatus =
   | 'offline'
   | 'error';
 
+export type SyncBackendKind =
+  | 'checking'
+  | 'local-server'
+  | 'cloudflare-kv'
+  | 'kv-not-bound'
+  | 'unavailable';
+
 export interface CloudSyncUser {
   uid: string;
   email: string;
   displayName: string;
-  photoURL: string | null;
 }
 
 export interface RemoteJournalDoc {
   id: string;
-  ownerId: string;
   kind: 'daily' | 'independent';
   title: string;
   dateKey: string | null;
@@ -63,26 +47,120 @@ export interface RemoteJournalDoc {
   deleted: boolean;
   clientCreatedAt: number;
   clientUpdatedAt: number;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
 }
 
 export interface RemotePreferencesDoc {
-  ownerId: string;
   clientUpdatedAt: number;
   settings: EditorSettings;
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
 }
 
-export function mapFirebaseUser(user: User | null): CloudSyncUser | null {
-  if (!user) return null;
-  return {
-    uid: user.uid,
-    email: user.email ?? '',
-    displayName: user.displayName ?? user.email ?? 'Google Account',
-    photoURL: user.photoURL ?? null,
+export interface ActiveVaultSession {
+  user: CloudSyncUser;
+  authVerifier: string;
+  aesKey: CryptoKey;
+}
+
+class SyncHttpError extends Error {
+  status: number;
+  reason?: string;
+
+  constructor(message: string, status: number, reason?: string) {
+    super(message);
+    this.name = 'SyncHttpError';
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
+let activeSession: ActiveVaultSession | null = null;
+const authListeners = new Set<(user: CloudSyncUser | null) => void>();
+
+function notifyAuthListeners(): void {
+  const current = activeSession?.user ?? null;
+  for (const listener of authListeners) {
+    listener(current);
+  }
+}
+
+export function getActiveSyncSession(): ActiveVaultSession | null {
+  return activeSession;
+}
+
+export function subscribeAuthChanges(
+  callback: (user: CloudSyncUser | null) => void
+): () => void {
+  authListeners.add(callback);
+  callback(activeSession?.user ?? null);
+  return () => {
+    authListeners.delete(callback);
   };
+}
+
+export function getSavedSyncHandleHint(): string {
+  try {
+    return window.localStorage.getItem(LAST_SYNC_HANDLE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveSyncHandleHint(handle: string): void {
+  try {
+    const trimmed = handle.trim();
+    if (!trimmed) {
+      window.localStorage.removeItem(LAST_SYNC_HANDLE_KEY);
+    } else {
+      window.localStorage.setItem(LAST_SYNC_HANDLE_KEY, trimmed);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function validateCustomSyncEndpoint(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Enter a valid Worker URL starting with https://');
+  }
+  const isLocalHttp =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  if (parsed.protocol !== 'https:' && !isLocalHttp) {
+    throw new Error('Custom sync URL must use https:// (or http://localhost for local testing).');
+  }
+  return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '').replace(/\/api\/sync$/, '');
+}
+
+export function getCustomSyncEndpoint(): string {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_ENDPOINT_KEY) ?? '';
+    return raw ? validateCustomSyncEndpoint(raw) : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveCustomSyncEndpoint(rawUrl: string): string {
+  const normalized = validateCustomSyncEndpoint(rawUrl);
+  try {
+    if (!normalized) {
+      window.localStorage.removeItem(CUSTOM_ENDPOINT_KEY);
+    } else {
+      window.localStorage.setItem(CUSTOM_ENDPOINT_KEY, normalized);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return normalized;
+}
+
+function getSyncApiBaseUrl(): string {
+  const custom = getCustomSyncEndpoint();
+  return custom || '/api/sync';
 }
 
 export function readLocalTombstones(): Record<string, number> {
@@ -112,7 +190,7 @@ function writeLocalTombstones(map: Record<string, number>): void {
     }
     window.localStorage.setItem(TOMBSTONES_STORAGE_KEY, JSON.stringify(map));
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage errors
   }
 }
 
@@ -216,9 +294,8 @@ export function toExactSettingsPayload(settings: EditorSettings): EditorSettings
 
 export function entryToRemoteFields(
   entry: JournalEntry,
-  uid: string,
   deleted: boolean = false
-): Omit<RemoteJournalDoc, 'createdAt' | 'updatedAt'> {
+): RemoteJournalDoc {
   const norm = normalizeJournalEntry(entry);
   const content = deleted ? '' : norm.content.slice(0, 400000);
   const title = deleted ? '' : (norm.title ?? '').slice(0, 300);
@@ -233,7 +310,6 @@ export function entryToRemoteFields(
 
   return {
     id: norm.id,
-    ownerId: uid,
     kind: norm.kind,
     title,
     dateKey: norm.kind === 'daily' ? norm.dateKey : null,
@@ -257,7 +333,7 @@ export function remoteDocToJournalEntry(remote: RemoteJournalDoc): JournalEntry 
     content: remote.content,
     wordCount: remote.wordCount,
     characterCount: remote.characterCount,
-    tags: remote.tags.length > 0 ? remote.tags : undefined,
+    tags: Array.isArray(remote.tags) && remote.tags.length > 0 ? remote.tags : undefined,
     syncVersion: remote.syncVersion,
     createdAt: remote.clientCreatedAt,
     updatedAt: remote.clientUpdatedAt,
@@ -272,358 +348,283 @@ export function getSettingsSignature(settings: EditorSettings): string {
   return JSON.stringify(toExactSettingsPayload(settings));
 }
 
-export function isOfflineFirebaseError(err: unknown): boolean {
+export function isOfflineSyncError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
   if (!err || typeof err !== 'object') return false;
+  if (err instanceof TypeError) return true;
   const msg =
     'message' in err && typeof (err as { message?: unknown }).message === 'string'
       ? (err as { message: string }).message.toLowerCase()
       : '';
-  const code =
-    'code' in err && typeof (err as { code?: unknown }).code === 'string'
-      ? (err as { code: string }).code.toLowerCase()
-      : '';
   return (
-    code === 'unavailable' ||
-    code === 'network-request-failed' ||
-    msg.includes('offline') ||
-    msg.includes('network') ||
-    msg.includes('failed to fetch')
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network error') ||
+    msg.includes('offline')
   );
 }
 
 export function formatCloudSyncError(err: unknown): string {
-  if (isOfflineFirebaseError(err)) {
+  if (isOfflineSyncError(err)) {
     return 'Offline — changes remain safely saved on this device and will sync when back online.';
   }
-  if (err && typeof err === 'object') {
-    const code =
-      'code' in err && typeof (err as { code?: unknown }).code === 'string'
-        ? (err as { code: string }).code
-        : '';
-    if (code === 'auth/popup-closed-by-user') {
-      return 'Google sign-in was cancelled.';
+  if (err instanceof SyncHttpError) {
+    if (err.reason === 'kv-not-bound') {
+      return 'Cloudflare KV (JOURNAL_SYNC_KV) is not connected yet. Bind JOURNAL_SYNC_KV in Cloudflare Pages or enter a custom Worker URL below.';
     }
-    if (code === 'auth/popup-blocked') {
-      return 'Sign-in popup was blocked by the browser. Allow popups for this site and try again.';
-    }
-    if (code === 'auth/network-request-failed') {
-      return 'Network error while connecting to Google. Please check your connection.';
-    }
-    if (err instanceof Error) {
-      if (err.message.startsWith('{')) {
-        try {
-          const parsed = JSON.parse(err.message) as { error?: string };
-          if (parsed.error?.toLowerCase().includes('permission')) {
-            return 'Cloud sync access was denied. Try signing out and back in with Google.';
-          }
-          return parsed.error ?? 'Cloud sync failed.';
-        } catch {
-          return 'Cloud sync failed.';
-        }
-      }
-      return err.message;
-    }
+    return err.message;
   }
-  return 'Unable to reach cloud sync right now.';
+  if (err instanceof Error) {
+    return err.message;
+  }
+  return 'Unable to reach encrypted cloud sync right now.';
 }
 
-async function writePreservingCreatedAt(
-  docRef: DocumentReference,
+async function syncApiFetch<T>(
   path: string,
-  payloadBuilder: (existingCreatedAt: Timestamp | null) => Record<string, unknown>,
-  knownCreatedAt?: Timestamp | null
-): Promise<Timestamp | null> {
-  let createdAtToUse: Timestamp | null = knownCreatedAt ?? null;
-  let isCreate = knownCreatedAt === undefined;
-
-  if (knownCreatedAt === undefined) {
-    try {
-      const snap = await getDoc(docRef);
-      if (snap.exists()) {
-        const data = snap.data() as { createdAt?: Timestamp };
-        createdAtToUse = data?.createdAt ?? null;
-        isCreate = false;
-      } else {
-        createdAtToUse = null;
-        isCreate = true;
-      }
-    } catch (error) {
-      if (isOfflineFirebaseError(error)) throw error;
-      handleFirestoreError(error, OperationType.GET, path);
-    }
+  options: {
+    method: 'GET' | 'POST';
+    authVerifier?: string;
+    body?: unknown;
+  }
+): Promise<T> {
+  const baseUrl = getSyncApiBaseUrl();
+  const headers: Record<string, string> = {};
+  if (options.method === 'POST') {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (options.authVerifier) {
+    headers['Authorization'] = `Bearer ${options.authVerifier}`;
   }
 
-  try {
-    const payload = payloadBuilder(isCreate ? null : createdAtToUse);
-    await setDoc(docRef, payload);
-    if (createdAtToUse) return createdAtToUse;
-    const afterSnap = await getDoc(docRef);
-    const afterData = afterSnap.data() as { createdAt?: Timestamp } | undefined;
-    return afterData?.createdAt ?? null;
-  } catch (error) {
-    if (isOfflineFirebaseError(error)) throw error;
-    handleFirestoreError(
-      error,
-      isCreate ? OperationType.CREATE : OperationType.UPDATE,
-      path
+  const res = await fetch(`${baseUrl}${path}`, {
+    method: options.method,
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  const data = (await res.json().catch(() => null)) as
+    | ({ ok?: boolean; error?: string; reason?: string } & T)
+    | null;
+
+  if (!res.ok || !data || data.ok === false) {
+    throw new SyncHttpError(
+      data?.error ?? `Sync request failed (${res.status}).`,
+      res.status,
+      data?.reason
     );
   }
+
+  return data;
 }
 
-export async function signInWithGoogleAccount(): Promise<CloudSyncUser> {
-  const credential = await signInWithPopup(auth, googleProvider);
-  const mapped = mapFirebaseUser(credential.user);
-  if (!mapped) {
-    throw new Error('Google sign-in did not return an account.');
-  }
-  return mapped;
-}
-
-export async function signOutFromGoogleAccount(): Promise<void> {
-  await signOut(auth);
-}
-
-export function subscribeAuthChanges(
-  callback: (user: CloudSyncUser | null) => void
-): () => void {
-  return onAuthStateChanged(auth, (fbUser) => {
-    callback(mapFirebaseUser(fbUser));
-  });
-}
-
-export async function ensureCloudUserProfile(user: CloudSyncUser): Promise<void> {
-  const path = `users/${user.uid}`;
-  const ref = doc(db, 'users', user.uid);
-  let snap;
-  try {
-    snap = await getDoc(ref);
-  } catch (error) {
-    if (isOfflineFirebaseError(error)) throw error;
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-
-  const email = user.email.slice(0, 320);
-  const displayName = (user.displayName || user.email || 'Meridian Writer').slice(0, 200);
-
-  if (!snap.exists()) {
-    try {
-      await setDoc(ref, {
-        uid: user.uid,
-        email,
-        displayName,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      if (isOfflineFirebaseError(error)) throw error;
-      handleFirestoreError(error, OperationType.CREATE, path);
-    }
-    return;
-  }
-
-  const existing = snap.data() as {
-    email?: string;
-    displayName?: string;
-    createdAt?: Timestamp;
-  };
-  if (existing.email === email && existing.displayName === displayName) {
-    return;
-  }
-
-  try {
-    await setDoc(ref, {
-      uid: user.uid,
-      email,
-      displayName,
-      createdAt: existing.createdAt ?? serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    if (isOfflineFirebaseError(error)) throw error;
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function fetchAllCloudEntries(uid: string): Promise<{
-  entries: RemoteJournalDoc[];
-  createdAtMap: Map<string, Timestamp>;
+export async function checkSyncEndpointStatus(): Promise<{
+  backend: SyncBackendKind;
+  error?: string;
 }> {
-  const path = `users/${uid}/entries`;
-  const colRef = collection(db, 'users', uid, 'entries');
-  const results: RemoteJournalDoc[] = [];
-  const createdAtMap = new Map<string, Timestamp>();
-
-  let lastDoc: unknown = null;
-  let hasMore = true;
-
-  while (hasMore) {
-    const q = lastDoc
-      ? query(
-          colRef,
-          orderBy('clientUpdatedAt', 'desc'),
-          startAfter(lastDoc),
-          limit(QUERY_PAGE_SIZE)
-        )
-      : query(colRef, orderBy('clientUpdatedAt', 'desc'), limit(QUERY_PAGE_SIZE));
-
-    let snap;
-    try {
-      snap = await getDocs(q);
-    } catch (error) {
-      if (isOfflineFirebaseError(error)) throw error;
-      handleFirestoreError(error, OperationType.LIST, path);
-    }
-
-    for (const d of snap.docs) {
-      const data = d.data() as RemoteJournalDoc;
-      if (data && typeof data.id === 'string') {
-        results.push(data);
-        if (data.createdAt instanceof Timestamp) {
-          createdAtMap.set(data.id, data.createdAt);
-        }
-      }
-    }
-
-    if (snap.docs.length < QUERY_PAGE_SIZE) {
-      hasMore = false;
-    } else {
-      lastDoc = snap.docs[snap.docs.length - 1];
-    }
-  }
-
-  return { entries: results, createdAtMap };
-}
-
-export async function fetchCloudPreferences(
-  uid: string
-): Promise<RemotePreferencesDoc | null> {
-  const path = `users/${uid}/settings/preferences`;
-  const ref = doc(db, 'users', uid, 'settings', 'preferences');
   try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) return null;
-    const raw = snap.data() as RemotePreferencesDoc;
+    const res = await syncApiFetch<{ backend?: string }>('/status', { method: 'GET' });
+    if (res.backend === 'cloudflare-kv') {
+      return { backend: 'cloudflare-kv' };
+    }
+    return { backend: 'local-server' };
+  } catch (err) {
+    if (err instanceof SyncHttpError && err.reason === 'kv-not-bound') {
+      return { backend: 'kv-not-bound', error: err.message };
+    }
     return {
-      ...raw,
-      settings: normalizeEditorSettings(raw.settings),
+      backend: 'unavailable',
+      error: formatCloudSyncError(err),
     };
-  } catch (error) {
-    if (isOfflineFirebaseError(error)) throw error;
-    handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
-export async function pushEntryToCloud(
-  uid: string,
-  entry: JournalEntry,
-  options: { deleted?: boolean; knownCreatedAt?: Timestamp | null } = {}
-): Promise<Timestamp | null> {
-  const deleted = Boolean(options.deleted);
-  const path = `users/${uid}/entries/${entry.id}`;
-  const ref = doc(db, 'users', uid, 'entries', entry.id);
-  const fields = entryToRemoteFields(entry, uid, deleted);
-
-  return writePreservingCreatedAt(
-    ref,
-    path,
-    (existingCreatedAt) => ({
-      ...fields,
-      createdAt: existingCreatedAt ?? serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }),
-    options.knownCreatedAt
-  );
-}
-
-export async function pushSettingsToCloud(
-  uid: string,
-  settings: EditorSettings,
-  clientUpdatedAt: number,
-  knownCreatedAt?: Timestamp | null
-): Promise<Timestamp | null> {
-  const path = `users/${uid}/settings/preferences`;
-  const ref = doc(db, 'users', uid, 'settings', 'preferences');
-  const exactSettings = toExactSettingsPayload(settings);
-
-  return writePreservingCreatedAt(
-    ref,
-    path,
-    (existingCreatedAt) => ({
-      ownerId: uid,
-      clientUpdatedAt: Math.max(0, Math.floor(clientUpdatedAt)),
-      settings: exactSettings,
-      createdAt: existingCreatedAt ?? serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }),
-    knownCreatedAt
-  );
-}
-
-export function subscribeToCloudEntries(
-  uid: string,
-  onDocs: (docs: RemoteJournalDoc[], createdAtMap: Map<string, Timestamp>) => void,
-  onError: (err: unknown) => void
-): () => void {
-  const path = `users/${uid}/entries`;
-  const q = query(
-    collection(db, 'users', uid, 'entries'),
-    orderBy('updatedAt', 'desc'),
-    limit(QUERY_PAGE_SIZE)
-  );
-
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      if (snapshot.metadata.hasPendingWrites) return;
-      const docs: RemoteJournalDoc[] = [];
-      const createdAtMap = new Map<string, Timestamp>();
-      for (const docSnap of snapshot.docs) {
-        const data = docSnap.data() as RemoteJournalDoc;
-        if (data && typeof data.id === 'string') {
-          docs.push(data);
-          if (data.createdAt instanceof Timestamp) {
-            createdAtMap.set(data.id, data.createdAt);
-          }
-        }
-      }
-      onDocs(docs, createdAtMap);
+export async function createEncryptedSyncAccount(
+  handle: string,
+  passphrase: string
+): Promise<CloudSyncUser> {
+  const creds = await deriveVaultCredentials(handle, passphrase);
+  await syncApiFetch<{ serverUpdatedAt: number }>('/register', {
+    method: 'POST',
+    body: {
+      vaultId: creds.vaultId,
+      authVerifier: creds.authVerifier,
     },
-    (error) => {
-      onError(error);
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch {
-        // Already reported via onError callback
-      }
-    }
-  );
+  });
+
+  const user: CloudSyncUser = {
+    uid: creds.vaultId,
+    email: creds.normalizedHandle,
+    displayName: handle.trim() || creds.normalizedHandle,
+  };
+
+  activeSession = {
+    user,
+    authVerifier: creds.authVerifier,
+    aesKey: creds.aesKey,
+  };
+  saveSyncHandleHint(handle.trim());
+  notifyAuthListeners();
+  return user;
 }
 
-export function subscribeToCloudPreferences(
-  uid: string,
-  onPrefs: (prefs: RemotePreferencesDoc) => void,
-  onError: (err: unknown) => void
-): () => void {
-  const path = `users/${uid}/settings/preferences`;
-  const ref = doc(db, 'users', uid, 'settings', 'preferences');
+export async function signInEncryptedSyncAccount(
+  handle: string,
+  passphrase: string
+): Promise<CloudSyncUser> {
+  const creds = await deriveVaultCredentials(handle, passphrase);
 
-  return onSnapshot(
-    ref,
-    (snapshot) => {
-      if (snapshot.metadata.hasPendingWrites || !snapshot.exists()) return;
-      const raw = snapshot.data() as RemotePreferencesDoc;
-      onPrefs({
-        ...raw,
-        settings: normalizeEditorSettings(raw.settings),
-      });
-    },
-    (error) => {
-      onError(error);
-      try {
-        handleFirestoreError(error, OperationType.GET, path);
-      } catch {
-        // Already reported via onError callback
+  await syncApiFetch<{
+    entries: EncryptedVaultRecord[];
+    preferences: EncryptedVaultRecord | null;
+    serverUpdatedAt: number;
+  }>('/pull', {
+    method: 'POST',
+    authVerifier: creds.authVerifier,
+    body: { vaultId: creds.vaultId },
+  });
+
+  const user: CloudSyncUser = {
+    uid: creds.vaultId,
+    email: creds.normalizedHandle,
+    displayName: handle.trim() || creds.normalizedHandle,
+  };
+
+  activeSession = {
+    user,
+    authVerifier: creds.authVerifier,
+    aesKey: creds.aesKey,
+  };
+  saveSyncHandleHint(handle.trim());
+  notifyAuthListeners();
+  return user;
+}
+
+export async function signOutEncryptedSyncAccount(): Promise<void> {
+  activeSession = null;
+  notifyAuthListeners();
+}
+
+export async function pullAndDecryptVault(session: ActiveVaultSession): Promise<{
+  entries: RemoteJournalDoc[];
+  preferences: RemotePreferencesDoc | null;
+  serverUpdatedAt: number;
+}> {
+  const raw = await syncApiFetch<{
+    entries: EncryptedVaultRecord[];
+    preferences: EncryptedVaultRecord | null;
+    serverUpdatedAt: number;
+  }>('/pull', {
+    method: 'POST',
+    authVerifier: session.authVerifier,
+    body: { vaultId: session.user.uid },
+  });
+
+  const decryptedEntries: RemoteJournalDoc[] = [];
+  for (const record of raw.entries ?? []) {
+    const doc = await decryptSyncRecord<RemoteJournalDoc>(session.aesKey, record);
+    decryptedEntries.push({
+      ...doc,
+      id: record.id,
+      deleted: record.deleted,
+      clientUpdatedAt: record.clientUpdatedAt,
+    });
+  }
+
+  let decryptedPreferences: RemotePreferencesDoc | null = null;
+  if (raw.preferences) {
+    const prefs = await decryptSyncRecord<RemotePreferencesDoc>(session.aesKey, raw.preferences);
+    decryptedPreferences = {
+      clientUpdatedAt: raw.preferences.clientUpdatedAt,
+      settings: normalizeEditorSettings(prefs.settings),
+    };
+  }
+
+  return {
+    entries: decryptedEntries,
+    preferences: decryptedPreferences,
+    serverUpdatedAt: raw.serverUpdatedAt,
+  };
+}
+
+export async function encryptAndPushVault(
+  session: ActiveVaultSession,
+  options: {
+    entries?: Array<{ entry: JournalEntry; deleted: boolean }>;
+    settingsUpdate?: { settings: EditorSettings; clientUpdatedAt: number };
+  }
+): Promise<{
+  entries: RemoteJournalDoc[];
+  preferences: RemotePreferencesDoc | null;
+  serverUpdatedAt: number;
+}> {
+  const encryptedEntries: Array<Omit<EncryptedVaultRecord, 'serverUpdatedAt'>> = [];
+
+  for (const item of options.entries ?? []) {
+    const fields = entryToRemoteFields(item.entry, item.deleted);
+    const enc = await encryptSyncRecord(
+      session.aesKey,
+      fields.id,
+      fields.clientUpdatedAt,
+      fields.deleted,
+      fields
+    );
+    encryptedEntries.push(enc);
+  }
+
+  let encryptedPreferences: Omit<EncryptedVaultRecord, 'serverUpdatedAt'> | undefined;
+  if (options.settingsUpdate) {
+    const exactSettings = toExactSettingsPayload(options.settingsUpdate.settings);
+    const updatedAt = Math.max(0, Math.floor(options.settingsUpdate.clientUpdatedAt));
+    encryptedPreferences = await encryptSyncRecord(
+      session.aesKey,
+      'preferences',
+      updatedAt,
+      false,
+      {
+        clientUpdatedAt: updatedAt,
+        settings: exactSettings,
       }
-    }
-  );
+    );
+  }
+
+  const raw = await syncApiFetch<{
+    entries: EncryptedVaultRecord[];
+    preferences: EncryptedVaultRecord | null;
+    serverUpdatedAt: number;
+  }>('/push', {
+    method: 'POST',
+    authVerifier: session.authVerifier,
+    body: {
+      vaultId: session.user.uid,
+      entries: encryptedEntries,
+      ...(encryptedPreferences ? { preferences: encryptedPreferences } : {}),
+    },
+  });
+
+  const decryptedEntries: RemoteJournalDoc[] = [];
+  for (const record of raw.entries ?? []) {
+    const doc = await decryptSyncRecord<RemoteJournalDoc>(session.aesKey, record);
+    decryptedEntries.push({
+      ...doc,
+      id: record.id,
+      deleted: record.deleted,
+      clientUpdatedAt: record.clientUpdatedAt,
+    });
+  }
+
+  let decryptedPreferences: RemotePreferencesDoc | null = null;
+  if (raw.preferences) {
+    const prefs = await decryptSyncRecord<RemotePreferencesDoc>(session.aesKey, raw.preferences);
+    decryptedPreferences = {
+      clientUpdatedAt: raw.preferences.clientUpdatedAt,
+      settings: normalizeEditorSettings(prefs.settings),
+    };
+  }
+
+  return {
+    entries: decryptedEntries,
+    preferences: decryptedPreferences,
+    serverUpdatedAt: raw.serverUpdatedAt,
+  };
 }

@@ -201,9 +201,13 @@ export default function App() {
     cloudSyncStatus,
     cloudSyncError,
     lastCloudSyncedAt,
-    signInGoogle,
-    signOutGoogle,
+    syncBackendKind,
+    customSyncEndpoint,
+    createSyncAccount,
+    signInSyncAccount,
+    signOutSyncAccount,
     syncNow,
+    updateCustomSyncEndpoint,
     scheduleEntryCloudPush,
     pushEntryDeletionToCloud,
     scheduleSettingsCloudPush,
@@ -1203,12 +1207,12 @@ export default function App() {
         ? [
             {
               id: 'cloud-sync-now',
-              label: 'Sync journal with Google now',
-              keywords: 'google sync cloud backup upload download refresh account',
+              label: 'Sync encrypted journal now',
+              keywords: 'sync cloud backup upload download refresh encrypted vault cloudflare',
               hint: cloudUser.email || cloudUser.displayName,
               perform: () => {
                 void syncNow()
-                  .then(() => showFeedback('Journal synced with Google'))
+                  .then(() => showFeedback('Encrypted journal synced'))
                   .catch((err) =>
                     setActionError(err instanceof Error ? err.message : 'Cloud sync failed.')
                   );
@@ -1217,20 +1221,16 @@ export default function App() {
             {
               id: 'account-sync-settings',
               label: 'Account & sync settings',
-              keywords: 'google account sync sign out cloud settings',
+              keywords: 'account sync lock sign out cloud settings vault cloudflare',
               perform: () => openSettings('account'),
             },
           ]
         : [
             {
-              id: 'google-sign-in',
-              label: 'Sign in with Google to sync',
-              keywords: 'google sign in login account sync cloud backup save',
-              perform: () => {
-                void signInGoogle().catch((err) =>
-                  setActionError(err instanceof Error ? err.message : 'Google sign-in failed.')
-                );
-              },
+              id: 'connect-cloud-sync',
+              label: 'Connect encrypted cloud sync',
+              keywords: 'sync sign in create vault login account cloud backup save cloudflare',
+              perform: () => openSettings('account'),
             },
           ]),
     ];
@@ -1250,7 +1250,6 @@ export default function App() {
     settings.layout,
     settings.theme,
     showFeedback,
-    signInGoogle,
     syncNow,
     toggleZenFocus,
   ]);
@@ -1521,9 +1520,13 @@ export default function App() {
         cloudSyncStatus={cloudSyncStatus}
         cloudSyncError={cloudSyncError}
         lastCloudSyncedAt={lastCloudSyncedAt}
-        onSignInGoogle={signInGoogle}
-        onSignOutGoogle={signOutGoogle}
+        syncBackendKind={syncBackendKind}
+        customSyncEndpoint={customSyncEndpoint}
+        onCreateSyncAccount={createSyncAccount}
+        onSignInSyncAccount={signInSyncAccount}
+        onSignOutSyncAccount={signOutSyncAccount}
         onSyncNow={syncNow}
+        onSaveCustomSyncEndpoint={updateCustomSyncEndpoint}
         onClose={closeOverlaysAndRefocus}
       />
 
